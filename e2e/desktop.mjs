@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { _electron as electron } from 'playwright-core'
 import { assert, assertEq } from './helpers.mjs'
@@ -9,8 +10,8 @@ import { assert, assertEq } from './helpers.mjs'
 const require = createRequire(import.meta.url)
 const executablePath = process.env.WRITEE_DESKTOP_EXECUTABLE ?? require('electron')
 const packaged = Boolean(process.env.WRITEE_DESKTOP_EXECUTABLE)
-const launchArguments = (profile, file) => [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`, file]
-const root = path.resolve(new URL('..', import.meta.url).pathname)
+const launchArguments = (profile, file) => [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`, ...(file ? [file] : [])]
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 
 export default async function desktopTest() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'writee-desktop-e2e-'))
@@ -96,11 +97,32 @@ export default async function desktopTest() {
     assertEq(errors, [], '桌面生产页面没有控制台异常')
   } finally {
     await app.close()
+  }
+
+  // 关闭桌面应用后再重新打开（同 profile、不传文件）：之前所有标签页已清空，呈全新首页
+  const relaunched = await electron.launch({
+    executablePath,
+    args: launchArguments(profile),
+    cwd: packaged ? dir : root,
+    env: { ...process.env, NODE_ENV: 'production' },
+    timeout: 30000,
+  })
+  try {
+    const page2 = await relaunched.firstWindow()
+    const errors2 = []
+    page2.on('pageerror', (error) => errors2.push(error.message))
+    page2.on('console', (message) => { if (message.type() === 'error') errors2.push(message.text()) })
+    await page2.locator('.welcome').waitFor({ timeout: 15000 })
+    assertEq(await page2.getByRole('tab').count(), 0, '关闭再打开后之前的所有标签页已清空')
+    assertEq(await page2.evaluate(() => localStorage.getItem('writee.tabs')), null, '桌面端不持久化旧标签页')
+    assertEq(errors2, [], '重新打开桌面应用无控制台异常')
+  } finally {
+    await relaunched.close()
     await fs.rm(dir, { recursive: true, force: true })
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   await desktopTest()
   console.log('✓ Electron 桌面端到端测试')
 }

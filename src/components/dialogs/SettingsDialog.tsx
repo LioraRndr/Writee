@@ -1,11 +1,14 @@
 import { Modal } from './Modal'
 import { THEMES, useUI } from '../../store/uiStore'
 import { useDoc } from '../../store/docStore'
+import { checkUpdates, useUpdater } from '../../store/updater'
 
 export function SettingsDialog() {
   const s = useUI((st) => st.settings)
   const set = useUI((st) => st.setSettings)
   const edits = useDoc((st) => st.data.edits.length)
+  const updaterSupported = useUpdater((st) => st.supported)
+  const updateState = useUpdater((st) => st.state)
   const close = () => useUI.setState({ dialog: null })
   return (
     <Modal title="外观与偏好" onClose={close} width={620}>
@@ -83,6 +86,31 @@ export function SettingsDialog() {
           >
             清除修改痕迹
           </button>
+        </div>
+      )}
+      {updaterSupported && (
+        <div className="settings-note">
+          <span className="muted small">
+            桌面版 Writee {updateState?.currentVersion ? `v${updateState.currentVersion}` : ''}
+            {updateState?.status === 'available' && updateState.version
+              ? ` · 发现新版本 v${updateState.version}`
+              : updateState?.status === 'downloading'
+                ? ` · 正在下载更新（${updateState.percent}%）`
+                : updateState?.status === 'downloaded' && updateState.version
+                  ? ` · v${updateState.version} 已下载就绪`
+                  : updateState?.status === 'not-available'
+                    ? ' · 当前已是最新版本'
+                    : ' · 启动时自动检查 GitHub 更新'}
+          </span>
+          {updateState && (updateState.status === 'available' || updateState.status === 'downloading' || updateState.status === 'downloaded') ? (
+            <button className="btn is-primary" onClick={() => useUI.setState({ dialog: 'update' })}>
+              {updateState.status === 'downloaded' ? '立即安装' : '查看更新'}
+            </button>
+          ) : (
+            <button className="btn" disabled={updateState?.status === 'checking'} onClick={() => void checkUpdates(false)}>
+              {updateState?.status === 'checking' ? '检查中…' : '检查更新'}
+            </button>
+          )}
         </div>
       )}
     </Modal>

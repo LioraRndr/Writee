@@ -211,7 +211,7 @@ function SelectionToolbar() {
 
 function TagPopover() {
   const { tagId, x, y } = usePopover()
-  const data = useDoc((s) => s.data)
+  const data = useDoc((s) => (tagId ? s.data : null))
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!tagId) return
@@ -228,7 +228,7 @@ function TagPopover() {
       window.removeEventListener('keydown', key)
     }
   }, [tagId])
-  if (!tagId) return null
+  if (!tagId || !data) return null
   const tag = data.tags.find((t) => t.id === tagId)
   if (!tag) return null
   const info = tagInfo(data)

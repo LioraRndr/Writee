@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { useDoc } from './store/docStore'
-import { useUI } from './store/uiStore'
+import { useUI, THEMES } from './store/uiStore'
 import { activateTab, openDialog, openFromFile, openFromHandle, saveAs, startSession, useTabs, writeNow } from './store/session'
+import { initUpdater } from './store/updater'
 import { useSel } from './editor/setup'
 import { isMac } from './core/platform'
 import { TopBar } from './components/TopBar'
@@ -10,12 +11,16 @@ import { Workspace, addNoteForSelection } from './components/Workspace'
 import { StatusBar } from './components/StatusBar'
 import { TabStrip } from './components/TabStrip'
 import { Toasts } from './components/Toasts'
-import { CopyDialog } from './components/dialogs/CopyDialog'
-import { SettingsDialog } from './components/dialogs/SettingsDialog'
-import { AIDialog } from './components/dialogs/AIDialog'
-import { WorkspaceDialog } from './components/dialogs/WorkspaceDialog'
-import { ConflictDialog, FormatDialog, ImportAnalysisDialog } from './components/dialogs/MiscDialogs'
-import { PdfExportDialog } from './components/dialogs/PdfExportDialog'
+
+const CopyDialog = lazy(() => import('./components/dialogs/CopyDialog').then((m) => ({ default: m.CopyDialog })))
+const SettingsDialog = lazy(() => import('./components/dialogs/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
+const AIDialog = lazy(() => import('./components/dialogs/AIDialog').then((m) => ({ default: m.AIDialog })))
+const WorkspaceDialog = lazy(() => import('./components/dialogs/WorkspaceDialog').then((m) => ({ default: m.WorkspaceDialog })))
+const ConflictDialog = lazy(() => import('./components/dialogs/MiscDialogs').then((m) => ({ default: m.ConflictDialog })))
+const FormatDialog = lazy(() => import('./components/dialogs/MiscDialogs').then((m) => ({ default: m.FormatDialog })))
+const ImportAnalysisDialog = lazy(() => import('./components/dialogs/MiscDialogs').then((m) => ({ default: m.ImportAnalysisDialog })))
+const PdfExportDialog = lazy(() => import('./components/dialogs/PdfExportDialog').then((m) => ({ default: m.PdfExportDialog })))
+const UpdateDialog = lazy(() => import('./components/dialogs/UpdateDialog').then((m) => ({ default: m.UpdateDialog })))
 
 function isEditable(el: Element | null) {
   if (!el) return false
@@ -34,6 +39,7 @@ export default function App() {
 
   useEffect(() => {
     startSession()
+    initUpdater()
   }, [])
 
   // 切换配色时短暂开启全局颜色过渡
@@ -55,6 +61,13 @@ export default function App() {
     root.style.setProperty('--col', settings.width + 'px')
     root.style.setProperty('--outline-w', settings.outlineWidth + 'px')
     root.style.setProperty('--rail', settings.railWidth + 'px')
+    const themeDef = THEMES.find((t) => t.id === settings.theme)
+    if (themeDef && window.writeeDesktop?.setTitleBarTheme) {
+      void window.writeeDesktop.setTitleBarTheme({
+        backgroundColor: themeDef.swatch[0],
+        symbolColor: themeDef.swatch[1],
+      })
+    }
   }, [settings])
 
   useEffect(() => {
@@ -168,14 +181,19 @@ export default function App() {
       ) : (
         <Welcome />
       )}
-      {dialog === 'copy' && <CopyDialog />}
-      {dialog === 'settings' && <SettingsDialog />}
-      {dialog === 'ai' && <AIDialog />}
-      {dialog === 'workspace' && <WorkspaceDialog />}
-      {dialog === 'analysisImport' && <ImportAnalysisDialog />}
-      {dialog === 'format' && <FormatDialog />}
-      {dialog === 'conflict' && <ConflictDialog />}
-      {dialog === 'pdf' && <PdfExportDialog />}
+      {dialog && (
+        <Suspense fallback={null}>
+          {dialog === 'copy' && <CopyDialog />}
+          {dialog === 'settings' && <SettingsDialog />}
+          {dialog === 'ai' && <AIDialog />}
+          {dialog === 'workspace' && <WorkspaceDialog />}
+          {dialog === 'analysisImport' && <ImportAnalysisDialog />}
+          {dialog === 'format' && <FormatDialog />}
+          {dialog === 'conflict' && <ConflictDialog />}
+          {dialog === 'pdf' && <PdfExportDialog />}
+          {dialog === 'update' && <UpdateDialog />}
+        </Suspense>
+      )}
       {dragOver && <div className="drop-overlay">松开以打开 Markdown 文件</div>}
       <Toasts />
     </div>

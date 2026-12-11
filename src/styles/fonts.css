@@ -1,7 +1,4 @@
-/* 思源宋体（Noto Serif SC，按 unicode-range 分片按需加载） */
-@import '@fontsource/noto-serif-sc/400.css';
-@import '@fontsource/noto-serif-sc/600.css';
-@import '@fontsource/noto-serif-sc/700.css';
+/* 思源宋体（Noto Serif SC，400/600/700 由 main.tsx 直接引入，便于构建阶段剔除冗余 .woff 回退） */
 
 /*
  * Instrument Serif 仅用于西文：

@@ -1,15 +1,24 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron')
 const { registerFile } = require('../scripts/local-files.cjs')
 const { createLaunchQueue } = require('../scripts/local-launch.cjs')
 const { startDesktopServer } = require('./server.cjs')
+const { createUpdater } = require('./updater.cjs')
 
 const origin = 'http://127.0.0.1:5183'
+const isWin = process.platform === 'win32'
 const pendingPaths = []
 let mainWindow = null
 let launchQueue = null
 let server = null
+let updater = null
+
+function assertTrustedEvent(event) {
+  if (!mainWindow || event.sender !== mainWindow.webContents || !event.senderFrame.url.startsWith(origin + '/')) {
+    throw new Error('桌面请求被拒绝')
+  }
+}
 
 function markdownArguments(argv, workingDirectory) {
   return argv.filter((value) => !value.startsWith('-') && /\.(md|markdown|mdown)$/i.test(value))
@@ -69,9 +78,7 @@ async function showFileDialog(action, suggestedName) {
 }
 
 ipcMain.handle('writee:save-pdf', async (event, suggestedName) => {
-  if (!mainWindow || event.sender !== mainWindow.webContents || !event.senderFrame.url.startsWith(origin + '/')) {
-    throw new Error('PDF 导出请求被拒绝')
-  }
+  assertTrustedEvent(event)
   if (typeof suggestedName !== 'string' || !suggestedName.trim() || suggestedName.length > 255) throw new Error('PDF 文件名无效')
   const result = await dialog.showSaveDialog(mainWindow, {
     defaultPath: path.basename(suggestedName),
@@ -88,6 +95,44 @@ ipcMain.handle('writee:save-pdf', async (event, suggestedName) => {
   return { saved: true, path: result.filePath }
 })
 
+ipcMain.handle('writee:set-titlebar-theme', (event, theme) => {
+  assertTrustedEvent(event)
+  if (!theme || typeof theme !== 'object') return
+  const hex = /^#[0-9a-fA-F]{6}$/
+  if (typeof theme.backgroundColor === 'string' && hex.test(theme.backgroundColor)) {
+    mainWindow.setBackgroundColor(theme.backgroundColor)
+  }
+  if (isWin && typeof mainWindow.setTitleBarOverlay === 'function') {
+    const symbolColor = typeof theme.symbolColor === 'string' && hex.test(theme.symbolColor) ? theme.symbolColor : '#2a2521'
+    mainWindow.setTitleBarOverlay({ color: '#00000000', symbolColor, height: 52 })
+  }
+})
+
+ipcMain.handle('writee:updater-state', (event) => {
+  assertTrustedEvent(event)
+  return updater?.getState() ?? null
+})
+
+ipcMain.handle('writee:updater-check', (event, opts) => {
+  assertTrustedEvent(event)
+  return updater?.checkForUpdates({ silent: Boolean(opts?.silent) }) ?? null
+})
+
+ipcMain.handle('writee:updater-download', (event) => {
+  assertTrustedEvent(event)
+  return updater?.downloadUpdate() ?? null
+})
+
+ipcMain.handle('writee:updater-install', (event) => {
+  assertTrustedEvent(event)
+  return updater?.installUpdate() ?? { ok: false }
+})
+
+ipcMain.handle('writee:updater-open-release', (event) => {
+  assertTrustedEvent(event)
+  updater?.openReleasePage()
+})
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -98,6 +143,13 @@ function createWindow() {
     title: 'Writee',
     backgroundColor: '#f5f0e6',
     icon: path.join(__dirname, '../public/writee-logo.png'),
+    autoHideMenuBar: isWin,
+    ...(isWin
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: { color: '#00000000', symbolColor: '#2a2521', height: 52 },
+        }
+      : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -107,8 +159,25 @@ function createWindow() {
       devTools: !app.isPackaged,
     },
   })
+  if (isWin) {
+    mainWindow.setMenuBarVisibility(false)
+    if (!app.isPackaged) {
+      mainWindow.webContents.on('before-input-event', (event, input) => {
+        if (input.type !== 'keyDown') return
+        if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
+          event.preventDefault()
+          mainWindow?.webContents.toggleDevTools()
+        }
+      })
+    }
+  }
   mainWindow.once('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => { mainWindow = null })
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (updater && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('writee:updater-state', updater.getState())
+    }
+  })
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^(https?:|mailto:)/i.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
@@ -139,8 +208,12 @@ else {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })
-  app.on('before-quit', () => server?.close())
+  app.on('before-quit', () => {
+    updater?.stop()
+    server?.close()
+  })
   void app.whenReady().then(async () => {
+    if (isWin) Menu.setApplicationMenu(null)
     launchQueue = createLaunchQueue(path.join(app.getPath('userData'), 'launch-queue'))
     server = await startDesktopServer({
       root: path.join(__dirname, '../dist'),
@@ -148,7 +221,13 @@ else {
       launchQueue,
       showFileDialog,
     })
+    updater = createUpdater({
+      app,
+      getWindow: () => mainWindow,
+      onBeforeInstall: () => server?.close(),
+    })
     createWindow()
+    updater.startSchedule()
     const initial = markdownArguments(process.argv, process.cwd())
     openFiles([...pendingPaths.splice(0), ...initial])
   }).catch((error) => {

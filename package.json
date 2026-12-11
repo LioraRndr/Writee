@@ -18,6 +18,9 @@
     "e2e": "node e2e/run-all.mjs"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
     "@anthropic-ai/sdk": "^0.131.0",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-markdown": "^6.5.2",
@@ -30,17 +33,6 @@
     "@lezer/common": "^1.5.3",
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.7.2",
-    "diff-match-patch": "^1.0.5",
-    "dompurify": "^3.4.17",
-    "idb-keyval": "^6.3.0",
-    "katex": "^0.19.1",
-    "markdown-it": "^15.0.3",
-    "mermaid": "^12.2.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
-    "zustand": "^5.0.15"
-  },
-  "devDependencies": {
     "@types/diff-match-patch": "^1.0.36",
     "@types/katex": "^0.16.8",
     "@types/markdown-it": "^14.2.0",
@@ -49,11 +41,20 @@
     "@types/react-dom": "^19.3.0",
     "@types/wicg-file-system-access": "^2023.10.7",
     "@vitejs/plugin-react": "^6.1.1",
+    "diff-match-patch": "^1.0.5",
+    "dompurify": "^3.4.17",
     "electron": "^45.2.1",
     "electron-builder": "^26.18.0",
+    "idb-keyval": "^6.3.0",
+    "katex": "^0.19.1",
+    "markdown-it": "^15.0.3",
+    "mermaid": "^12.2.0",
     "playwright-core": "^1.63.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.2",
-    "vitest": "^5.0.3"
+    "vitest": "^5.0.3",
+    "zustand": "^5.0.15"
   }
 }

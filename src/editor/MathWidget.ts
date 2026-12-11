@@ -2,13 +2,26 @@ import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { EditorView, WidgetType } from '@codemirror/view'
 
+const MATH_CACHE_MAX = 500
+const mathHtmlCache = new Map<string, string>()
+
 export function renderMath(source: string, display: boolean) {
-  return katex.renderToString(source.trim(), {
+  const trimmed = source.trim()
+  const key = (display ? 'D:' : 'I:') + trimmed
+  const cached = mathHtmlCache.get(key)
+  if (cached !== undefined) return cached
+  const html = katex.renderToString(trimmed, {
     displayMode: display,
     throwOnError: false,
     trust: false,
     errorColor: 'currentColor',
   })
+  if (mathHtmlCache.size >= MATH_CACHE_MAX) {
+    const oldest = mathHtmlCache.keys().next().value
+    if (oldest !== undefined) mathHtmlCache.delete(oldest)
+  }
+  mathHtmlCache.set(key, html)
+  return html
 }
 
 export class MathWidget extends WidgetType {

@@ -20,17 +20,16 @@ interface Row {
 export function Outline() {
   const tree = useDoc((s) => s.tree)
   const tags = useDoc((s) => s.data.tags)
-  const cursor = useSel((s) => s.cursor)
   const collapsed = useUI((s) => s.collapsed)
   const mode = useUI((s) => s.mode)
   const listRef = useRef<HTMLDivElement>(null)
   const words = useWordCount()
 
-  const current = useMemo(() => {
-    if (cursor === null) return null
-    const path = sectionPath(tree, cursor)
+  const current = useSel((s) => {
+    if (s.cursor === null) return null
+    const path = sectionPath(useDoc.getState().tree, s.cursor)
     return path[path.length - 1]?.id ?? null
-  }, [tree, cursor])
+  })
 
   const rows = useMemo<Row[]>(() => {
     const items = tree.flat.filter((s) => s !== tree.title)

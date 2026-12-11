@@ -5,7 +5,7 @@ import { registry } from '../../editor/registry'
 import { CATEGORIES, primaryCat, tagLabel, tagCat } from '../../analysis/taxonomy'
 import { useRun, startAnalysis, cancelAnalysis, buildManualPrompt } from '../../analysis/run'
 import { exportAnalysis } from '../../analysis/format'
-import { computeDots, curve, placeStack, GUTTER, type Dot, type Placed } from './layout'
+import { computeDots, curve, placeStack, sameDots, samePlaced, GUTTER, type Dot, type Placed } from './layout'
 import { TagPicker } from './TagPicker'
 import { Menu } from '../Menu'
 import { usePlacementClass } from '../hooks'
@@ -57,7 +57,18 @@ export function StructureRail() {
       .filter((u) => dots.has(u.id))
       .map((u) => ({ id: u.id, anchor: dots.get(u.id)!.y - 13, height: heights.current.get(u.id) ?? 28 }))
     const placed = placeStack(items, { gap: 4, minTop: bottom + 8, activeId: useUI.getState().activeUnit })
-    setLayout({ dots, items: placed, railLeft, railTop, pageW: pr.width, pageH: page.scrollHeight })
+    const next = { dots, items: placed, railLeft, railTop, pageW: pr.width, pageH: page.scrollHeight }
+    setLayout((prev) =>
+      prev &&
+      prev.railLeft === next.railLeft &&
+      prev.railTop === next.railTop &&
+      prev.pageW === next.pageW &&
+      prev.pageH === next.pageH &&
+      sameDots(prev.dots, next.dots) &&
+      samePlaced(prev.items, next.items)
+        ? prev
+        : next,
+    )
   }, [visible])
 
   useEffect(() => {

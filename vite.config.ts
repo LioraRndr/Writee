@@ -67,12 +67,55 @@ function aiProxy(): Plugin {
   }
 }
 
+/**
+ * 仅保留 WOFF2 字体源：现代浏览器与 Electron（Chromium）均完整支持 WOFF2，
+ * 剔除同一 @font-face 中冗余的 .woff / .ttf 回退声明，避免打包数百个重复字体文件。
+ */
+function woff2Only(): Plugin {
+  const faceRe = /@font-face\s*\{[^}]*\}/g
+  const fallbackRe = /,\s*url\([^)]*\.(?:woff|ttf)(?:[?#][^)]*)?\)\s*format\((['"]?)(?:woff|truetype)\1\)/gi
+  return {
+    name: 'writee-woff2-only',
+    enforce: 'pre',
+    transform(code, id) {
+      const cleanId = id.split('?')[0]
+      if (!cleanId.endsWith('.css') || !code.includes('@font-face') || !code.includes('woff2')) return null
+      let changed = false
+      const next = code.replace(faceRe, (block) => {
+        if (!/format\((['"]?)woff2\1\)/i.test(block)) return block
+        const stripped = block.replace(fallbackRe, '')
+        if (stripped !== block) changed = true
+        return stripped
+      })
+      return changed ? { code: next, map: null } : null
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), aiProxy(), {
+  plugins: [woff2Only(), react(), aiProxy(), {
     name: 'writee-local-files',
     configureServer(server) { server.middlewares.use(localFiles()) },
   }],
+  resolve: {
+    dedupe: ['katex'],
+  },
   server: { port: 5173 },
   preview: { port: 4173 },
-  build: { chunkSizeWarningLimit: 1200 },
+  build: {
+    target: 'es2022',
+    chunkSizeWarningLimit: 1500,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: 'vendor-codemirror', test: /[\\/]node_modules[\\/](?:@codemirror|@lezer|style-mod|w3c-keyname|crelt)[\\/]/, priority: 25 },
+            { name: 'vendor-katex', test: /[\\/]node_modules[\\/]katex[\\/]/, priority: 25 },
+            { name: 'vendor-markdown', test: /[\\/]node_modules[\\/](?:markdown-it|linkify-it|mdurl|uc\.micro|entities|punycode\.js)[\\/]/, priority: 20 },
+          ],
+        },
+      },
+    },
+  },
 })

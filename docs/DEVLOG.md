@@ -4,6 +4,34 @@
 
 ---
 
+## 2026-12-11（三）· 性能优化与安装包/构建体积大幅精简
+
+- **体积精简（零功能削减）**：
+  - **依赖归位（最大收益）**：此前 `package.json` 将所有 Vite 构建期前端包（含 `mermaid` 120.5 MB、`@fontsource/noto-serif-sc` 83.0 MB、`@anthropic-ai/sdk` 等 169 个传递包共 285.4 MB）放在 `dependencies`，导致 `electron-builder` 将其完整打包进 `app.asar`。现仅保留 Electron 主进程真正运行时依赖 `electron-updater`（16 个包、2.28 MB）在 `dependencies`，其余前端包移至 `devDependencies` 并同步 `package-lock.json`。
+  - **剔除冗余字体格式与重复 KaTeX**：将思源宋体 400/600/700 CSS 引入移至 `src/main.tsx`，在 `vite.config.ts` 中新增 `woff2Only` 插件剔除同一 `@font-face` 中已存在 `woff2` 时的 `.woff`/`.ttf` 回退（移除 334 个冗余文件、12.31 MB）；配置 `resolve.dedupe: ['katex']` 消除 `mermaid` 嵌套的重复 KaTeX 副本（-260 KB）。
+  - **Electron 打包配置**：`electron-builder.yml` 启用 `compression: maximum`、`electronLanguages: [zh-CN, zh-TW, en-US, en-GB]`（裁剪 51 个未使用语言 `.pak`，locales 从 48.82 MB 降至 2.26 MB），并排除 `dist` 重复图标（`!dist/writee-logo.png`、`!dist/apple-touch-icon.png`）与 `node_modules` 中的 `*.map`/`*.d.ts`。
+  - **实测前后对比**：`app.asar` `311.96 MB → 19.06 MB`（-93.9%）；`win-unpacked` `668.79 MB → 329.32 MB`（-50.8%）；Windows NSIS `.exe` `259.85 MB → 120.95 MB`（-53.5%）；`dist/` `30.33 MB → 17.72 MB`（-41.6%）；首屏主包 `index-*.js` `1,379.4 KB → 233.0 KB`（-83.1%）。
+- **启动与运行时性能优化**：
+  - **分包与按需加载**：`vite.config.ts` 使用 Rolldown `codeSplitting` 拆分 `vendor-react`、`vendor-codemirror`、`vendor-katex`、`vendor-markdown`；`src/App.tsx` 将 9 个弹窗改为 `React.lazy` + `Suspense`，`markdown-it` 等导出依赖仅在打开 PDF 弹窗时加载。
+  - **实时预览缓存与短路**：`src/editor/livePreview.ts` 将原本按 `EditorState` 缓存（每次光标移动都失效）的 5 次全量 AST 遍历 + 2 次 `doc.toString()` 合并为按 `state.doc` + `syntaxTree` 缓存的单次 `scanDoc`，并在无 `$`/`\(`/ `\[`/`[[` 时跳过扫描；4 个块级 `StateField` 跟踪上次构建时的 `tree` 与选区触碰集合，普通光标移动直接复用 `DecorationSet`；内联装饰按 `visibleRanges` 预过滤。
+  - **覆盖层与组件重绘减负**：`src/editor/setup.ts` 对比前后 `OverlaySpec`，跳过双空与无变化的 `setOverlay` 事务；`src/editor/MathWidget.ts` 与 `src/core/mermaid.ts` 增加有界渲染缓存；`src/core/sections.ts` 为 `parseHeadings` 增加前导字符快路径；`src/core/derive.ts` 缓存 `countWords` 避免 `StatusBar` 与 `Outline` 重复计算；`CardsView` 对 `Card` 应用 `memo` 避免单卡折叠触发其余卡片 `resync`；`NotesRail` 与 `StructureRail` 增加布局浅比较跳过无变化 `setLayout`。
+- **验证**：`npm run typecheck`、`core.test.ts`（22 项，新增快路径与缓存边界测试）与 `updater.test.ts`（3 项）通过；`npm run build` 无分包警告；本机 Chrome 全部 10 组 E2E 通过；打包产物 `release/win-unpacked/Writee.exe` 通过完整 `npm run e2e:desktop`；Chromium 16.5 KB / 81 节 / 8 表格 / 88 公式文档实测 200 次光标移动均耗时 0.095 ms、50 次连续输入均耗时 1.05 ms。
+
+---
+
+## 2026-12-11（二）· Windows 无原生顶栏与自动更新推送一键安装
+
+- **Windows 无原生标题栏与菜单栏**：
+  - `desktop/main.cjs` 在 Windows 上移除默认应用菜单（`Menu.setApplicationMenu(null)` + `autoHideMenuBar: true` + `setMenuBarVisibility(false)`），避免原生 `File Edit View Window` 菜单栏与按 `Alt` 误触；macOS 保持原生应用菜单以保障系统编辑快捷键。
+  - 窗口改为 `titleBarStyle: 'hidden'` + `titleBarOverlay`（高度 52px、透明底色），将原生最小化/最大化/关闭按钮融入 `.topbar` 右侧，保留 Windows 11 Snap Layout、窗口阴影与边缘缩放。新增 `writee:set-titlebar-theme` IPC，随五套配色实时同步按钮图标色与窗口背景色；`.topbar.is-win-titlebar` 开启 `-webkit-app-region: drag` 并在交互控件上设 `no-drag`，右侧按 `titlebar-area-width` 预留控制区宽度。
+- **GitHub 自动更新推送与一键安装**：
+  - 引入 `electron-updater`，新增主进程更新器 `desktop/updater.cjs` 与隔离 preload IPC（全部校验当前窗口和 `127.0.0.1:5183/` 来源）。启动 4 秒后及每 4 小时自动静默检查 GitHub Releases 更新；Windows 打包版通过 `electron-updater` 执行应用内差量下载与 `quitAndInstall(false, true)` 一键重启安装；macOS 打包版未签名前自动降级为应用内检查推送 + 直下对应架构 `.dmg`（仅允许 GitHub HTTPS 域）并一键打开挂载。
+  - 新增 `src/store/updater.ts`、`src/components/dialogs/UpdateDialog.tsx`、`TopBar` 更新胶囊与 `SettingsDialog` 版本更新区；安装前通过 `session.flushBeforeUpdate()` 确保当前文档写回磁盘与存档，存在未解决冲突时不强制重启。
+  - 更新 `electron-builder.yml`（新增 `publish: github` 及 macOS `zip` 目标）与 `.github/workflows/desktop-release.yml`（同步上传 `latest.yml`、`latest-mac.yml`、`.blockmap` 与 `.zip`），以便后续发版自动推送给已安装客户端。
+- **验证**：`npm run typecheck`、`core.test.ts`（20 项）与新增 `updater.test.ts`（3 项）单元测试、`npm run build`，以及 Windows 本机 `npm run e2e:desktop`（含无原生顶栏样式、关闭重开清空标签页、PDF 导出与 `WRITEE_MOCK_UPDATE` 更新推送一键下载安装全链路）均通过。
+
+---
+
 ## 2026-12-11 · 关闭清空标签页与多标签页精准位置恢复
 
 - **关闭即清空标签页**：移除 `src/store/session.ts` 中对 `localStorage` 键 `writee.tabs` 的读写持久化；启动时主动清理旧版本可能残留的 `writee.tabs`，`useTabs` 始终以空列表 `{ tabs: [], active: null }` 初始化；窗口卸载时（`beforeunload` / `pagehide`）先触发当前文档存档与写回，再清空全部标签页与后台快照，确保重新打开时完全是全新空状态。

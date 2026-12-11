@@ -49,8 +49,13 @@ export function parseHeadings(text: string): Heading[] {
   while (pos <= len) {
     let end = text.indexOf('\n', pos)
     if (end < 0) end = len
-    const line = text.slice(pos, end)
-    if (lineNo === 0 && line === '---') {
+    if (
+      lineNo === 0 &&
+      end - pos === 3 &&
+      text.charCodeAt(pos) === 45 &&
+      text.charCodeAt(pos + 1) === 45 &&
+      text.charCodeAt(pos + 2) === 45
+    ) {
       // front matter
       const close = text.indexOf('\n---', end)
       if (close > 0) {
@@ -60,12 +65,23 @@ export function parseHeadings(text: string): Heading[] {
         continue
       }
     }
-    const fm = FENCE_RE.exec(line)
+    // 先跳过最多 3 个前导空格，只有以 ` / ~ / # 开头的行才切片和执行正则
+    let p = pos
+    const limit = Math.min(end, pos + 3)
+    while (p < limit && text.charCodeAt(p) === 32) p++
+    const ch = p < end ? text.charCodeAt(p) : -1
     if (fence) {
-      if (fm && fm[1][0] === fence[0] && fm[1].length >= fence.length && line.trim() === fm[1]) fence = null
-    } else if (fm) {
-      fence = fm[1]
-    } else {
+      if (ch === fence.charCodeAt(0)) {
+        const line = text.slice(pos, end)
+        const fm = FENCE_RE.exec(line)
+        if (fm && fm[1].length >= fence.length && line.trim() === fm[1]) fence = null
+      }
+    } else if (ch === 96 || ch === 126) {
+      const line = text.slice(pos, end)
+      const fm = FENCE_RE.exec(line)
+      if (fm) fence = fm[1]
+    } else if (ch === 35) {
+      const line = text.slice(pos, end)
       const m = HEADING_RE.exec(line)
       if (m) out.push({ level: m[1].length, text: (m[2] ?? '').trim(), from: pos, lineEnd: end })
     }

@@ -1,6 +1,7 @@
 import { MOD, SHIFT } from '../core/platform'
 import { useDoc } from '../store/docStore'
 import { useUI } from '../store/uiStore'
+import { useUpdater } from '../store/updater'
 import { closeDoc, downloadCurrent, grantWrite, newDocument, openDialog, saveAs, writeNow } from '../store/session'
 import { copyText, fsaSupported } from '../core/fileAccess'
 import { isLocalFile, localFileAction, localFilePath, localSystemSupported } from '../core/localFile'
@@ -10,6 +11,7 @@ import { useMediaQuery } from './hooks'
 import {
   IconCards,
   IconCopy,
+  IconDownload,
   IconFile,
   IconFolder,
   IconLayers,
@@ -86,6 +88,52 @@ async function runFileAction(handle: LocalFileHandle, action: 'copy' | 'open' | 
   }
 }
 
+function UpdateButton() {
+  const st = useUpdater((s) => s.state)
+  const skipped = useUpdater((s) => s.skippedVersion)
+  if (!st) return null
+  const show =
+    (st.status === 'available' && st.version && st.version !== skipped) ||
+    st.status === 'downloading' ||
+    st.status === 'downloaded'
+  if (!show) return null
+  const ariaLabel =
+    st.status === 'downloaded'
+      ? st.mode === 'dmg'
+        ? `安装 v${st.version}`
+        : `重启更新 v${st.version}`
+      : st.status === 'downloading'
+        ? `更新中 ${st.percent}%`
+        : `新版本 v${st.version}`
+  const title =
+    st.status === 'downloaded'
+      ? st.mode === 'dmg'
+        ? `v${st.version} 安装包已就绪，点击打开`
+        : `v${st.version} 已下载完成，点击保存并重启安装`
+      : st.status === 'downloading'
+        ? `正在下载 v${st.version}（${st.percent}%）`
+        : `发现新版本 v${st.version}，点击查看更新`
+  return (
+    <button
+      className={
+        'icon-btn update-btn' +
+        (st.status === 'downloaded' ? ' is-ready' : st.status === 'downloading' ? ' is-downloading' : '')
+      }
+      title={title}
+      aria-label={ariaLabel}
+      onClick={() => useUI.setState({ dialog: 'update' })}
+    >
+      <IconDownload size={16} />
+      {st.status === 'available' && <span className="update-dot" aria-hidden="true" />}
+      {st.status === 'downloading' && (
+        <span className="update-mini-track" aria-hidden="true">
+          <span className="update-mini-bar" style={{ width: `${st.percent}%` }} />
+        </span>
+      )}
+    </button>
+  )
+}
+
 export function TopBar() {
   const meta = useDoc((s) => s.meta)
   const mode = useUI((s) => s.mode)
@@ -95,8 +143,10 @@ export function TopBar() {
   const notes = useDoc((s) => s.data.notes.length)
   const canUndo = useDoc((s) => s.past.length > 0)
   const setSettings = useUI((s) => s.setSettings)
+  const desktopSupported = useUpdater((s) => s.supported)
+  const customTitleBar = Boolean(window.writeeDesktop?.hasCustomTitleBar)
   const local = meta?.handle && isLocalFile(meta.handle) && localSystemSupported ? meta.handle : null
-  const compact = useMediaQuery('(max-width: 680px)')
+  const compact = useMediaQuery(customTitleBar ? '(max-width: 780px)' : '(max-width: 680px)')
   const overlay = useMediaQuery('(max-width: 900px)')
   const toggleOutline = () => {
     const open = !settings.outlineOpen
@@ -116,7 +166,7 @@ export function TopBar() {
   }
 
   return (
-    <header className={'topbar' + (compact ? ' is-compact' : '')}>
+    <header className={'topbar' + (compact ? ' is-compact' : '') + (customTitleBar ? ' is-win-titlebar' : '')}>
       <div className="topbar-left">
         {meta && (
         <button
@@ -195,25 +245,29 @@ export function TopBar() {
         </div>
       )}
 
-      {meta && (
+      {meta ? (
         <div className="topbar-right">
+          <UpdateButton />
           <button className="icon-btn" title={`撤销（${MOD}Z）`} disabled={!canUndo} onClick={() => useDoc.getState().undo()}>
             <IconUndo size={16} />
           </button>
-          <div className="seg small">
+          <div className="seg small topbar-rail-seg">
             <button
               className={rail === 'notes' && settings.railOpen ? 'is-on' : ''}
               onClick={() => selectRail('notes')}
               title="注释侧栏"
+              aria-label="注释"
             >
-              <IconNote size={14} /> <span className="topbar-action-label">注释</span>{notes ? <span className="count">{notes}</span> : null}
+              <IconNote size={15} />
+              {notes ? <span className="count">{notes}</span> : null}
             </button>
             <button
               className={rail === 'structure' && settings.railOpen ? 'is-on' : ''}
               onClick={() => selectRail('structure')}
               title="结构分析侧栏"
+              aria-label="结构"
             >
-              <IconLayers size={14} /> <span className="topbar-action-label">结构</span>
+              <IconLayers size={15} />
             </button>
           </div>
           <button
@@ -221,6 +275,7 @@ export function TopBar() {
             disabled={!notes}
             onClick={() => useUI.setState({ dialog: 'copy' })}
             title={`把注释整理成提示词，复制给 AI（${MOD}${SHIFT}C）`}
+            aria-label={selected ? `复制注释 (${selected})` : '复制注释'}
           >
             <IconCopy size={14} /> <span className="topbar-action-label">复制注释</span>{selected ? ` (${selected})` : ''}
           </button>
@@ -254,6 +309,15 @@ export function TopBar() {
                 <IconRail size={17} />
               </button>
             </>
+          )}
+        </div>
+      ) : (
+        <div className="topbar-right">
+          <UpdateButton />
+          {desktopSupported && (
+            <button className="icon-btn" title="外观与偏好" onClick={() => useUI.setState({ dialog: 'settings' })}>
+              <IconSettings size={16} />
+            </button>
           )}
         </div>
       )}

@@ -4,7 +4,7 @@ import { useUI } from '../../store/uiStore'
 import { registry } from '../../editor/registry'
 import { tagInfo } from '../../core/derive'
 import { NOTE_COLORS, NOTE_COLOR_LABEL, type Note } from '../../core/types'
-import { computeDots, curve, placeStack, GUTTER, type Dot, type Placed } from './layout'
+import { computeDots, curve, placeStack, sameDots, samePlaced, GUTTER, type Dot, type Placed } from './layout'
 import { reveal } from '../reveal'
 import { usePlacementClass } from '../hooks'
 import { Menu } from '../Menu'
@@ -80,7 +80,18 @@ export function NotesRail() {
       placed.set(l.id, { id: l.id, top: y, height: l.height })
       y += l.height + 10
     }
-    setLayout({ dots, notes: placed, railLeft, railTop, pageW: pr.width, pageH: page.scrollHeight })
+    const next = { dots, notes: placed, railLeft, railTop, pageW: pr.width, pageH: page.scrollHeight }
+    setLayout((prev) =>
+      prev &&
+      prev.railLeft === next.railLeft &&
+      prev.railTop === next.railTop &&
+      prev.pageW === next.pageW &&
+      prev.pageH === next.pageH &&
+      sameDots(prev.dots, next.dots) &&
+      samePlaced(prev.notes, next.notes)
+        ? prev
+        : next,
+    )
   }, [visibleNotes])
 
   useEffect(() => {

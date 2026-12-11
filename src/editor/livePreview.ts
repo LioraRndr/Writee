@@ -5,7 +5,6 @@ import type { SyntaxNode } from '@lezer/common'
 import { findMathRanges, type MathRange, type TextRange } from '../core/math'
 import { findWikiLinks, linkKind, type WikiLink } from '../core/links'
 import { isLocalFile } from '../core/localFile'
-import { useDoc } from '../store/docStore'
 import type { FileHandle } from '../core/types'
 import { diagramLanguage, isStandaloneSvgSource, type DiagramKind } from '../core/svg'
 import { MathWidget } from './MathWidget'
@@ -16,6 +15,7 @@ import { TableWidget, focusTableAt } from './TableWidget'
 /** 是否隐藏 Markdown 标记（实时预览）；关闭时为“源码模式”，仍保留排版样式 */
 export const hideMarks = Facet.define<boolean, boolean>({ combine: (v) => (v.length ? v[v.length - 1] : true) })
 export const diagramTheme = Facet.define<string, string>({ combine: (v) => (v.length ? v[v.length - 1] : 'xuan') })
+export const fileHandle = Facet.define<FileHandle | null, FileHandle | null>({ combine: (v) => (v.length ? v[v.length - 1] : null) })
 
 class BulletWidget extends WidgetType {
   constructor(readonly depth: number) {
@@ -111,8 +111,7 @@ class ImageWidget extends WidgetType {
   }
 
   updateDOM(dom: HTMLElement, view: EditorView) {
-    imageControllers.get(dom)?.update(this, view)
-    return true
+    return imageControllers.get(dom)?.update(this, view) ?? false
   }
 
   destroy(dom: HTMLElement) {
@@ -165,8 +164,12 @@ class ImageController {
   }
 
   update(widget: ImageWidget, view: EditorView) {
+    if (widget.url !== this.widget.url || widget.alt !== this.widget.alt || widget.src !== this.widget.src || widget.block !== this.widget.block) {
+      return false
+    }
     this.widget = widget
     this.view = view
+    return true
   }
 
   private tools() {
@@ -238,42 +241,6 @@ function listDepth(node: SyntaxNode) {
   return Math.max(0, d - 1)
 }
 
-const mathCache = new WeakMap<EditorState, MathRange[]>()
-
-function mathRanges(state: EditorState) {
-  const cached = mathCache.get(state)
-  if (cached) return cached
-  const excluded: TextRange[] = []
-  syntaxTree(state).iterate({
-    enter: (ref) => {
-      if (!['FencedCode', 'CodeBlock', 'InlineCode', 'HTMLBlock', 'HTMLTag', 'Comment', 'Table', 'Image', 'URL'].includes(ref.name)) return
-      excluded.push({ from: ref.from, to: ref.to })
-      return false
-    },
-  })
-  const ranges = findMathRanges(state.doc.toString(), excluded)
-  mathCache.set(state, ranges)
-  return ranges
-}
-
-const wikiCache = new WeakMap<EditorState, WikiLink[]>()
-
-function wikiRanges(state: EditorState) {
-  const cached = wikiCache.get(state)
-  if (cached) return cached
-  const excluded: TextRange[] = [...mathRanges(state)]
-  syntaxTree(state).iterate({
-    enter: (ref) => {
-      if (!['FencedCode', 'CodeBlock', 'InlineCode', 'HTMLBlock', 'HTMLTag', 'Comment', 'Table', 'Image'].includes(ref.name)) return
-      excluded.push({ from: ref.from, to: ref.to })
-      return false
-    },
-  })
-  const ranges = findWikiLinks(state.doc.toString(), excluded)
-  wikiCache.set(state, ranges)
-  return ranges
-}
-
 interface DiagramRange {
   from: number
   to: number
@@ -281,42 +248,176 @@ interface DiagramRange {
   kind: DiagramKind
 }
 
-const diagramCache = new WeakMap<EditorState, DiagramRange[]>()
+interface TableRange {
+  from: number
+  to: number
+  source: string
+}
 
-function diagramRanges(state: EditorState) {
-  const cached = diagramCache.get(state)
-  if (cached) return cached
-  const ranges: DiagramRange[] = []
-  syntaxTree(state).iterate({
+interface BlockImageRange {
+  from: number
+  to: number
+  nodeFrom: number
+  nodeTo: number
+  src: string
+  alt: string
+}
+
+interface DocScan {
+  tree: ReturnType<typeof syntaxTree>
+  maths: MathRange[]
+  blockMaths: MathRange[]
+  wikis: WikiLink[]
+  diagrams: DiagramRange[]
+  tables: TableRange[]
+  blockImages: BlockImageRange[]
+}
+
+const EMPTY_MATHS: MathRange[] = []
+const EMPTY_WIKIS: WikiLink[] = []
+const docScanCache = new WeakMap<EditorState['doc'], DocScan>()
+
+const MATH_AND_WIKI_EXCLUDED = new Set(['CodeBlock', 'InlineCode', 'HTMLTag', 'Comment'])
+
+/**
+ * 单次语法树遍历提取公式/双链排除区、图表、表格与独立图片，并按 doc + syntaxTree 缓存：
+ * 光标移动、选区变化、聚焦切换与滚动不再触发全量 AST 遍历和 doc.toString()。
+ */
+function scanDoc(state: EditorState): DocScan {
+  const tree = syntaxTree(state)
+  const cached = docScanCache.get(state.doc)
+  if (cached && cached.tree === tree) return cached
+
+  const doc = state.doc
+  const mathExcluded: TextRange[] = []
+  const wikiExcluded: TextRange[] = []
+  const diagrams: DiagramRange[] = []
+  const tables: TableRange[] = []
+  const blockImages: BlockImageRange[] = []
+
+  tree.iterate({
     enter: (ref) => {
-      if (ref.name === 'FencedCode') {
+      const name = ref.name
+      if (name === 'FencedCode') {
+        const range = { from: ref.from, to: ref.to }
+        mathExcluded.push(range)
+        wikiExcluded.push(range)
         const info = ref.node.getChild('CodeInfo')
-        const kind = info ? diagramLanguage(state.doc.sliceString(info.from, info.to)) : null
-        if (!kind) return false
-        const code = ref.node.getChild('CodeText')
-        ranges.push({
-          from: state.doc.lineAt(ref.from).from,
-          to: state.doc.lineAt(ref.to).to,
-          source: code ? state.doc.sliceString(code.from, code.to) : '',
-          kind,
-        })
+        const kind = info ? diagramLanguage(doc.sliceString(info.from, info.to)) : null
+        if (kind) {
+          const code = ref.node.getChild('CodeText')
+          diagrams.push({
+            from: doc.lineAt(ref.from).from,
+            to: doc.lineAt(ref.to).to,
+            source: code ? doc.sliceString(code.from, code.to) : '',
+            kind,
+          })
+        }
         return false
       }
-      if (ref.name === 'HTMLBlock' || ref.name === 'Paragraph') {
-        const source = state.doc.sliceString(ref.from, ref.to)
-        if (!isStandaloneSvgSource(source)) return false
-        ranges.push({
-          from: state.doc.lineAt(ref.from).from,
-          to: state.doc.lineAt(ref.to).to,
-          source,
-          kind: 'svg',
-        })
+      if (name === 'Table') {
+        const range = { from: ref.from, to: ref.to }
+        mathExcluded.push(range)
+        wikiExcluded.push(range)
+        const from = doc.lineAt(ref.from).from
+        const to = doc.lineAt(ref.to).to
+        tables.push({ from, to, source: doc.sliceString(from, to) })
         return false
+      }
+      if (name === 'Image') {
+        const range = { from: ref.from, to: ref.to }
+        mathExcluded.push(range)
+        wikiExcluded.push(range)
+        if (standaloneImage(state, ref.from, ref.to)) {
+          let src = ''
+          const marks: SyntaxNode[] = []
+          for (let child = ref.node.firstChild; child; child = child.nextSibling) {
+            if (child.name === 'URL') src = doc.sliceString(child.from, child.to)
+            if (child.name === 'LinkMark') marks.push(child)
+          }
+          const alt = marks.length >= 2 ? doc.sliceString(marks[0].to, marks[1].from) : ''
+          blockImages.push({
+            from: doc.lineAt(ref.from).from,
+            to: doc.lineAt(ref.to).to,
+            nodeFrom: ref.from,
+            nodeTo: ref.to,
+            src,
+            alt,
+          })
+        }
+        return false
+      }
+      if (name === 'HTMLBlock') {
+        const range = { from: ref.from, to: ref.to }
+        mathExcluded.push(range)
+        wikiExcluded.push(range)
+        const source = doc.sliceString(ref.from, ref.to)
+        if (isStandaloneSvgSource(source)) {
+          diagrams.push({
+            from: doc.lineAt(ref.from).from,
+            to: doc.lineAt(ref.to).to,
+            source,
+            kind: 'svg',
+          })
+        }
+        return false
+      }
+      if (MATH_AND_WIKI_EXCLUDED.has(name)) {
+        const range = { from: ref.from, to: ref.to }
+        mathExcluded.push(range)
+        wikiExcluded.push(range)
+        return false
+      }
+      if (name === 'URL') {
+        mathExcluded.push({ from: ref.from, to: ref.to })
+        return false
+      }
+      if (name === 'Paragraph') {
+        const head = doc.sliceString(ref.from, Math.min(ref.to, ref.from + 16)).trimStart()
+        if (head.charCodeAt(0) === 60 && /^<(?:svg|\?xml)/i.test(head)) {
+          const source = doc.sliceString(ref.from, ref.to)
+          if (isStandaloneSvgSource(source)) {
+            const range = { from: ref.from, to: ref.to }
+            mathExcluded.push(range)
+            wikiExcluded.push(range)
+            diagrams.push({
+              from: doc.lineAt(ref.from).from,
+              to: doc.lineAt(ref.to).to,
+              source,
+              kind: 'svg',
+            })
+            return false
+          }
+        }
       }
     },
   })
-  diagramCache.set(state, ranges)
-  return ranges
+
+  const raw = doc.length > 0 ? doc.toString() : ''
+  const hasMathHint = raw.includes('$') || raw.includes('\\(') || raw.includes('\\[')
+  const maths = hasMathHint ? findMathRanges(raw, mathExcluded) : EMPTY_MATHS
+  const blockMaths = maths.length ? maths.filter((m) => isMathBlock(state, m) || spansLines(state, m)) : EMPTY_MATHS
+  const hasWikiHint = raw.includes('[[')
+  const wikis = hasWikiHint ? findWikiLinks(raw, maths.length ? [...maths, ...wikiExcluded] : wikiExcluded) : EMPTY_WIKIS
+
+  const result: DocScan = { tree, maths, blockMaths, wikis, diagrams, tables, blockImages }
+  docScanCache.set(doc, result)
+  return result
+}
+
+function touchedSame<T>(
+  items: T[],
+  oldState: EditorState,
+  newState: EditorState,
+  getRange: (item: T) => [number, number],
+) {
+  const oldFocused = oldState.field(focusedField)
+  const newFocused = newState.field(focusedField)
+  for (const item of items) {
+    const [from, to] = getRange(item)
+    if (touches(oldState, oldFocused, from, to) !== touches(newState, newFocused, from, to)) return false
+  }
+  return true
 }
 
 /** 公式跨越换行：视图插件不能替换换行符，必须交给 StateField 渲染 */
@@ -337,9 +438,7 @@ function buildInline(view: EditorView): DecorationSet {
   const focused = view.hasFocus
   const decos: Range<Decoration>[] = []
   const doc = state.doc
-  const maths = mathRanges(state)
-  const wikis = wikiRanges(state)
-  const diagrams = diagramRanges(state)
+  const { maths, wikis, diagrams } = scanDoc(state)
   const lineDecoDone = new Set<number>()
   const addLine = (pos: number, cls: string, attrs?: Record<string, string>) => {
     const line = doc.lineAt(pos)
@@ -365,6 +464,9 @@ function buildInline(view: EditorView): DecorationSet {
   }
 
   for (const { from, to } of view.visibleRanges) {
+    const visMaths = maths.length ? maths.filter((m) => m.to >= from && m.from <= to) : EMPTY_MATHS
+    const visWikis = wikis.length ? wikis.filter((w) => w.to >= from && w.from <= to) : EMPTY_WIKIS
+    const visDiagrams = diagrams.length ? diagrams.filter((d) => d.to >= from && d.from <= to) : []
     syntaxTree(state).iterate({
       from,
       to,
@@ -392,9 +494,9 @@ function buildInline(view: EditorView): DecorationSet {
           return
         }
         if (
-          maths.some((m) => ref.from >= m.from && ref.to <= m.to) ||
-          wikis.some((w) => ref.from >= w.from && ref.to <= w.to) ||
-          diagrams.some((d) => ref.from >= d.from && ref.to <= d.to && hide && !touches(state, focused, d.from, d.to))
+          (visMaths.length > 0 && visMaths.some((m) => ref.from >= m.from && ref.to <= m.to)) ||
+          (visWikis.length > 0 && visWikis.some((w) => ref.from >= w.from && ref.to <= w.to)) ||
+          (visDiagrams.length > 0 && visDiagrams.some((d) => ref.from >= d.from && ref.to <= d.to && hide && !touches(state, focused, d.from, d.to)))
         ) return false
         switch (name) {
           case 'Emphasis':
@@ -470,7 +572,7 @@ function buildInline(view: EditorView): DecorationSet {
             }
             const alt = marks.length >= 2 ? doc.sliceString(marks[0].to, marks[1].from) : ''
             if (hide && !active && !standaloneImage(state, ref.from, ref.to)) {
-              decos.push(Decoration.replace({ widget: new ImageWidget(src, alt, useDoc.getState().meta?.handle ?? null, false, ref.from) }).range(ref.from, ref.to))
+              decos.push(Decoration.replace({ widget: new ImageWidget(src, alt, state.facet(fileHandle), false, ref.from) }).range(ref.from, ref.to))
             } else if (!(hide && !active)) mark(ref.from, ref.to, 'cm-md-mark')
             return false
           }
@@ -594,7 +696,8 @@ const inlinePlugin = ViewPlugin.fromClass(
         u.selectionSet ||
         u.focusChanged ||
         syntaxTree(u.startState) !== syntaxTree(u.state) ||
-        u.startState.facet(hideMarks) !== u.state.facet(hideMarks)
+        u.startState.facet(hideMarks) !== u.state.facet(hideMarks) ||
+        u.startState.facet(fileHandle) !== u.state.facet(fileHandle)
       )
         this.decorations = buildInline(u.view)
     }
@@ -617,47 +720,45 @@ const focusedField = StateField.define<boolean>({
 
 function buildTables(state: EditorState): DecorationSet {
   if (!state.facet(hideMarks)) return Decoration.none
+  const tables = scanDoc(state).tables
+  if (!tables.length) return Decoration.none
   const focused = state.field(focusedField)
   const decos: Range<Decoration>[] = []
-  syntaxTree(state).iterate({
-    enter: (ref) => {
-      if (ref.name !== 'Table') return
-      const from = state.doc.lineAt(ref.from).from
-      const to = state.doc.lineAt(ref.to).to
-      if (!touches(state, focused, from, to)) {
-        decos.push(
-          Decoration.replace({ widget: new TableWidget(state.doc.sliceString(from, to), from), block: true }).range(
-            from,
-            to,
-          ),
-        )
-      }
-      return false
-    },
-  })
-  return Decoration.set(decos)
+  for (const table of tables) {
+    if (!touches(state, focused, table.from, table.to)) {
+      decos.push(Decoration.replace({ widget: new TableWidget(table.source, table.from), block: true }).range(table.from, table.to))
+    }
+  }
+  return decos.length ? Decoration.set(decos) : Decoration.none
 }
 
-const tableField = StateField.define<DecorationSet>({
-  create: (s) => buildTables(s),
+interface CachedDecos {
+  tree: ReturnType<typeof syntaxTree>
+  decos: DecorationSet
+}
+
+const tableField = StateField.define<CachedDecos>({
+  create: (s) => ({ tree: syntaxTree(s), decos: buildTables(s) }),
   update(v, tr) {
-    if (
-      tr.docChanged ||
-      tr.selection ||
-      tr.effects.some((e) => e.is(setFocused)) ||
-      syntaxTree(tr.startState) !== syntaxTree(tr.state) ||
-      tr.startState.facet(hideMarks) !== tr.state.facet(hideMarks)
-    )
-      return buildTables(tr.state)
+    const tree = syntaxTree(tr.state)
+    if (tr.docChanged || v.tree !== tree || tr.startState.facet(hideMarks) !== tr.state.facet(hideMarks)) {
+      return { tree, decos: buildTables(tr.state) }
+    }
+    if (tr.selection || tr.effects.some((e) => e.is(setFocused))) {
+      if (!tr.state.facet(hideMarks)) return v
+      const tables = scanDoc(tr.state).tables
+      if (!tables.length || touchedSame(tables, tr.startState, tr.state, (t) => [t.from, t.to])) return v
+      return { tree, decos: buildTables(tr.state) }
+    }
     return v
   },
-  provide: (f) => EditorView.decorations.from(f),
+  provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
 })
 
 /** pos 所在的已渲染表格（未渲染成部件时返回 null） */
 export function renderedTableAt(state: EditorState, pos: number) {
   let hit: { from: number; to: number } | null = null
-  state.field(tableField, false)?.between(pos, pos, (from, to) => {
+  state.field(tableField, false)?.decos.between(pos, pos, (from, to) => {
     hit = { from, to }
     return false
   })
@@ -691,9 +792,11 @@ const tableKeys = Prec.high(
 /** 独占整行的块级公式，以及夹在段落里但跨越换行的公式 */
 function buildMathBlocks(state: EditorState): DecorationSet {
   if (!state.facet(hideMarks)) return Decoration.none
+  const maths = scanDoc(state).blockMaths
+  if (!maths.length) return Decoration.none
   const focused = state.field(focusedField)
   const decos: Range<Decoration>[] = []
-  for (const m of mathRanges(state)) {
+  for (const m of maths) {
     if (touches(state, focused, m.from, m.to)) continue
     if (isMathBlock(state, m)) {
       const from = state.doc.lineAt(m.from).from
@@ -703,69 +806,71 @@ function buildMathBlocks(state: EditorState): DecorationSet {
       decos.push(Decoration.replace({ widget: new MathWidget(m.source, m.display, false, m.from) }).range(m.from, m.to))
     }
   }
-  return Decoration.set(decos, true)
+  return decos.length ? Decoration.set(decos, true) : Decoration.none
 }
 
-const mathBlockField = StateField.define<DecorationSet>({
-  create: (s) => buildMathBlocks(s),
+const mathBlockField = StateField.define<CachedDecos>({
+  create: (s) => ({ tree: syntaxTree(s), decos: buildMathBlocks(s) }),
   update(v, tr) {
-    if (
-      tr.docChanged ||
-      tr.selection ||
-      tr.effects.some((e) => e.is(setFocused)) ||
-      syntaxTree(tr.startState) !== syntaxTree(tr.state) ||
-      tr.startState.facet(hideMarks) !== tr.state.facet(hideMarks)
-    )
-      return buildMathBlocks(tr.state)
+    const tree = syntaxTree(tr.state)
+    if (tr.docChanged || v.tree !== tree || tr.startState.facet(hideMarks) !== tr.state.facet(hideMarks)) {
+      return { tree, decos: buildMathBlocks(tr.state) }
+    }
+    if (tr.selection || tr.effects.some((e) => e.is(setFocused))) {
+      if (!tr.state.facet(hideMarks)) return v
+      const maths = scanDoc(tr.state).blockMaths
+      if (!maths.length || touchedSame(maths, tr.startState, tr.state, (m) => [m.from, m.to])) return v
+      return { tree, decos: buildMathBlocks(tr.state) }
+    }
     return v
   },
-  provide: (f) => EditorView.decorations.from(f),
+  provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
 })
 
-const imageBlockField = StateField.define<DecorationSet>({
-  create: (state) => buildImageBlocks(state),
+const imageBlockField = StateField.define<CachedDecos>({
+  create: (state) => ({ tree: syntaxTree(state), decos: buildImageBlocks(state) }),
   update(value, tr) {
+    const tree = syntaxTree(tr.state)
     if (
       tr.docChanged ||
-      tr.selection ||
-      tr.effects.some((effect) => effect.is(setFocused)) ||
-      syntaxTree(tr.startState) !== syntaxTree(tr.state) ||
-      tr.startState.facet(hideMarks) !== tr.state.facet(hideMarks)
-    ) return buildImageBlocks(tr.state)
+      value.tree !== tree ||
+      tr.startState.facet(hideMarks) !== tr.state.facet(hideMarks) ||
+      tr.startState.facet(fileHandle) !== tr.state.facet(fileHandle)
+    ) {
+      return { tree, decos: buildImageBlocks(tr.state) }
+    }
+    if (tr.selection || tr.effects.some((effect) => effect.is(setFocused))) {
+      if (!tr.state.facet(hideMarks)) return value
+      const images = scanDoc(tr.state).blockImages
+      if (!images.length || touchedSame(images, tr.startState, tr.state, (img) => [img.nodeFrom, img.nodeTo])) return value
+      return { tree, decos: buildImageBlocks(tr.state) }
+    }
     return value
   },
-  provide: (field) => EditorView.decorations.from(field),
+  provide: (field) => EditorView.decorations.from(field, (v) => v.decos),
 })
 
 function buildImageBlocks(state: EditorState): DecorationSet {
   if (!state.facet(hideMarks)) return Decoration.none
+  const images = scanDoc(state).blockImages
+  if (!images.length) return Decoration.none
   const focused = state.field(focusedField)
-  const handle = useDoc.getState().meta?.handle ?? null
+  const handle = state.facet(fileHandle)
   const decos: Range<Decoration>[] = []
-  syntaxTree(state).iterate({
-    enter: (ref) => {
-      if (ref.name !== 'Image' || !standaloneImage(state, ref.from, ref.to) || touches(state, focused, ref.from, ref.to)) return
-      let src = ''
-      const marks: SyntaxNode[] = []
-      for (let child = ref.node.firstChild; child; child = child.nextSibling) {
-        if (child.name === 'URL') src = state.doc.sliceString(child.from, child.to)
-        if (child.name === 'LinkMark') marks.push(child)
-      }
-      const alt = marks.length >= 2 ? state.doc.sliceString(marks[0].to, marks[1].from) : ''
-      const from = state.doc.lineAt(ref.from).from
-      const to = state.doc.lineAt(ref.to).to
-      decos.push(Decoration.replace({ widget: new ImageWidget(src, alt, handle, true, from), block: true }).range(from, to))
-      return false
-    },
-  })
-  return Decoration.set(decos, true)
+  for (const img of images) {
+    if (touches(state, focused, img.nodeFrom, img.nodeTo)) continue
+    decos.push(Decoration.replace({ widget: new ImageWidget(img.src, img.alt, handle, true, img.from), block: true }).range(img.from, img.to))
+  }
+  return decos.length ? Decoration.set(decos, true) : Decoration.none
 }
 
 function buildDiagramBlocks(state: EditorState): DecorationSet {
   if (!state.facet(hideMarks)) return Decoration.none
+  const diagrams = scanDoc(state).diagrams
+  if (!diagrams.length) return Decoration.none
   const focused = state.field(focusedField)
   const decos: Range<Decoration>[] = []
-  for (const diagram of diagramRanges(state)) {
+  for (const diagram of diagrams) {
     if (touches(state, focused, diagram.from, diagram.to)) continue
     decos.push(
       Decoration.replace({
@@ -774,23 +879,30 @@ function buildDiagramBlocks(state: EditorState): DecorationSet {
       }).range(diagram.from, diagram.to),
     )
   }
-  return Decoration.set(decos, true)
+  return decos.length ? Decoration.set(decos) : Decoration.none
 }
 
-const diagramBlockField = StateField.define<DecorationSet>({
-  create: (state) => buildDiagramBlocks(state),
+const diagramBlockField = StateField.define<CachedDecos>({
+  create: (state) => ({ tree: syntaxTree(state), decos: buildDiagramBlocks(state) }),
   update(value, tr) {
+    const tree = syntaxTree(tr.state)
     if (
       tr.docChanged ||
-      tr.selection ||
-      tr.effects.some((effect) => effect.is(setFocused)) ||
-      syntaxTree(tr.startState) !== syntaxTree(tr.state) ||
+      value.tree !== tree ||
       tr.startState.facet(hideMarks) !== tr.state.facet(hideMarks) ||
       tr.startState.facet(diagramTheme) !== tr.state.facet(diagramTheme)
-    ) return buildDiagramBlocks(tr.state)
+    ) {
+      return { tree, decos: buildDiagramBlocks(tr.state) }
+    }
+    if (tr.selection || tr.effects.some((effect) => effect.is(setFocused))) {
+      if (!tr.state.facet(hideMarks)) return value
+      const diagrams = scanDoc(tr.state).diagrams
+      if (!diagrams.length || touchedSame(diagrams, tr.startState, tr.state, (d) => [d.from, d.to])) return value
+      return { tree, decos: buildDiagramBlocks(tr.state) }
+    }
     return value
   },
-  provide: (field) => EditorView.decorations.from(field),
+  provide: (field) => EditorView.decorations.from(field, (v) => v.decos),
 })
 
 /** 语法树逐步解析完成后刷新块级部件 */

@@ -28,7 +28,7 @@ export default async function desktopTest() {
     executablePath,
     args: launchArguments(profile, fileA),
     cwd: packaged ? dir : root,
-    env: { ...process.env, NODE_ENV: 'production' },
+    env: { ...process.env, NODE_ENV: 'production', WRITEE_DISABLE_AUTO_UPDATE: '1' },
     timeout: 30000,
   })
   try {
@@ -37,6 +37,9 @@ export default async function desktopTest() {
     page.on('pageerror', (error) => errors.push(error.message))
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()) })
     await page.getByRole('tab', { name: /桌面 A/ }).waitFor({ timeout: 20000 })
+    if (process.platform === 'win32') {
+      assert(await page.locator('.topbar.is-win-titlebar').isVisible(), 'Windows 桌面版启用融入顶栏的无原生标题栏样式')
+    }
     await page.locator('.cm-md-diagram.is-mermaid.is-ready').waitFor({ timeout: 20000 })
     await page.locator('.cm-md-diagram.is-svg.is-ready').waitFor({ timeout: 5000 })
     assertEq(await app.windows().length, 1, '冷启动只有一个桌面窗口')
@@ -99,12 +102,12 @@ export default async function desktopTest() {
     await app.close()
   }
 
-  // 关闭桌面应用后再重新打开（同 profile、不传文件）：之前所有标签页已清空，呈全新首页
+  // 关闭桌面应用后再重新打开（同 profile、不传文件）：之前所有标签页已清空，呈全新首页，且可收到更新推送并触发一键下载安装流程
   const relaunched = await electron.launch({
     executablePath,
     args: launchArguments(profile),
     cwd: packaged ? dir : root,
-    env: { ...process.env, NODE_ENV: 'production' },
+    env: { ...process.env, NODE_ENV: 'production', WRITEE_MOCK_UPDATE: '9.9.9' },
     timeout: 30000,
   })
   try {
@@ -115,6 +118,42 @@ export default async function desktopTest() {
     await page2.locator('.welcome').waitFor({ timeout: 15000 })
     assertEq(await page2.getByRole('tab').count(), 0, '关闭再打开后之前的所有标签页已清空')
     assertEq(await page2.evaluate(() => localStorage.getItem('writee.tabs')), null, '桌面端不持久化旧标签页')
+    if (!packaged) {
+      const updateBtn = page2.locator('.update-btn[aria-label*="新版本 v9.9.9"]')
+      await updateBtn.waitFor({ timeout: 10000 })
+      // 打开示例并在不同窗口宽度下验证顶栏所有按钮零重叠、无文字折行、且不侵入右侧 Windows 控制区
+      await page2.getByText('看看示例').click()
+      await page2.locator('.topbar-center').waitFor({ timeout: 10000 })
+      for (const width of [1280, 1060, 920, 760]) {
+        await relaunched.evaluate(({ BrowserWindow }, w) => {
+          const win = BrowserWindow.getAllWindows()[0]
+          const [, h] = win.getSize()
+          win.setSize(w, h)
+        }, width)
+        await page2.waitForTimeout(200)
+        const check = await page2.evaluate(() => {
+          const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+          const buttons = [...document.querySelectorAll('.topbar button')].filter((el) => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden')
+          const rects = buttons.map((el) => ({ name: el.getAttribute('aria-label') || el.title || el.textContent.trim().slice(0, 16), rect: el.getBoundingClientRect() }))
+          const overlaps = []
+          const tall = []
+          const rightLimit = document.querySelector('.topbar.is-win-titlebar') ? innerWidth - 138 : innerWidth + 1
+          const overflowRight = []
+          rects.forEach((a, i) => {
+            if (a.rect.height > 36) tall.push([a.name, Math.round(a.rect.height)])
+            if (a.rect.right > rightLimit) overflowRight.push([a.name, Math.round(a.rect.right), Math.round(rightLimit)])
+            rects.slice(i + 1).forEach((b) => { if (overlap(a.rect, b.rect)) overlaps.push([a.name, b.name]) })
+          })
+          return { overlaps, tall, overflowRight, innerWidth }
+        })
+        assertEq(check.overlaps, [], `${width}px 桌面顶栏按钮不应重叠`)
+        assertEq(check.tall, [], `${width}px 桌面顶栏按钮不应折行增高`)
+        assertEq(check.overflowRight, [], `${width}px 桌面顶栏按钮不应侵入窗口控制区`)
+      }
+      await updateBtn.click()
+      await page2.getByRole('button', { name: /一键下载并安装|下载安装包/ }).click()
+      await page2.getByText('已模拟保存并触发一键安装', { exact: false }).waitFor({ timeout: 10000 })
+    }
     assertEq(errors2, [], '重新打开桌面应用无控制台异常')
   } finally {
     await relaunched.close()

@@ -654,6 +654,27 @@ export async function persistNow() {
   }
 }
 
+/** 安装更新重启前确保当前文档已安全写回磁盘并写入存档 */
+export async function flushBeforeUpdate(): Promise<{ ok: boolean; reason?: string }> {
+  const doc = useDoc.getState()
+  if (doc.fileStatus === 'conflict' || useSession.getState().conflict) {
+    return { ok: false, reason: '当前文档存在未解决的文件冲突，请先处理后再安装更新' }
+  }
+  clearTimeout(writeTimer)
+  if (doc.meta?.handle && sess && doc.data.text !== sess.diskText) {
+    await writeNow()
+    const after = useDoc.getState()
+    if (after.fileStatus === 'conflict') {
+      return { ok: false, reason: '保存时检测到文件冲突，请先处理后再安装更新' }
+    }
+    if (after.fileStatus === 'error') {
+      return { ok: false, reason: '当前文档写回磁盘失败，已取消重启安装以避免丢稿' }
+    }
+  }
+  await persistNow()
+  return { ok: true }
+}
+
 function scheduleArchive(ms = 500) {
   clearTimeout(archiveTimer)
   archiveTimer = window.setTimeout(() => void persistNow(), ms)

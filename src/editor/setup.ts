@@ -9,7 +9,7 @@ import { useUI } from '../store/uiStore'
 import { minimalChange } from '../core/mapping'
 import { tagInfo } from '../core/derive'
 import { primaryCat, tagLabel } from '../analysis/taxonomy'
-import { hideMarks, livePreview, renderedTableAt, diagramTheme } from './livePreview'
+import { hideMarks, livePreview, renderedTableAt, diagramTheme, fileHandle } from './livePreview'
 import { focusTableAt } from './TableWidget'
 import { overlayField, setOverlay, type OverlaySpec } from './overlays'
 import { registry } from './registry'
@@ -46,6 +46,7 @@ export interface EditorOpts {
 
 const hideComp = new Compartment()
 const diagramThemeComp = new Compartment()
+const fileHandleComp = new Compartment()
 
 function groupFor(tr: Transaction) {
   if (tr.isUserEvent('input.type') || tr.isUserEvent('input.compose')) return 'type'
@@ -53,27 +54,53 @@ function groupFor(tr: Transaction) {
   return null
 }
 
+const EMPTY_OVERLAY: OverlaySpec = { tags: [], units: [], edits: [] }
+
+function sameOverlay(a: OverlaySpec, b: OverlaySpec): boolean {
+  if (a === b) return true
+  if (a.tags.length !== b.tags.length || a.units.length !== b.units.length || a.edits.length !== b.edits.length) return false
+  for (let i = 0; i < a.tags.length; i++) {
+    const x = a.tags[i]
+    const y = b.tags[i]
+    if (x.id !== y.id || x.from !== y.from || x.to !== y.to || x.n !== y.n || x.color !== y.color || x.state !== y.state) return false
+  }
+  for (let i = 0; i < a.units.length; i++) {
+    const x = a.units[i]
+    const y = b.units[i]
+    if (x.id !== y.id || x.from !== y.from || x.to !== y.to || x.cat !== y.cat || x.label !== y.label || x.active !== y.active || x.dim !== y.dim) return false
+  }
+  for (let i = 0; i < a.edits.length; i++) {
+    if (a.edits[i].from !== b.edits[i].from || a.edits[i].to !== b.edits[i].to) return false
+  }
+  return true
+}
+
 export function computeOverlay(base: number, len: number): OverlaySpec {
   const { data } = useDoc.getState()
   const ui = useUI.getState()
-  const info = tagInfo(data)
+  const showStructure = ui.rail === 'structure' && ui.settings.railOpen && !!data.analysis?.units.length
+  const showEdits = ui.settings.showEdits && data.edits.length > 0
+  if (!data.tags.length && !showStructure && !showEdits) return EMPTY_OVERLAY
   const end = base + len
   const tags: OverlaySpec['tags'] = []
-  const activeNote = ui.activeNote ?? ui.hoverNote
-  const activeNoteObj = activeNote ? data.notes.find((n) => n.id === activeNote) : null
-  for (const t of data.tags) {
-    if (t.to < base || t.from > end) continue
-    const notes = info.notesByTag.get(t.id) ?? []
-    const color = notes.length ? notes[0].color : null
-    let state: OverlaySpec['tags'][number]['state'] = ''
-    if (ui.linkNote && notes.some((n) => n.id === ui.linkNote)) state = 'linking'
-    else if (ui.hoverTag === t.id || ui.focusTag === t.id) state = 'hover'
-    else if (activeNoteObj && activeNoteObj.tagIds.includes(t.id)) state = ui.activeNote ? 'active' : 'hover'
-    else if (ui.activeNote && ui.rail === 'notes') state = 'dim'
-    tags.push({ id: t.id, from: t.from - base, to: t.to - base, n: info.numbers.get(t.id) ?? 0, color, state })
+  if (data.tags.length) {
+    const info = tagInfo(data)
+    const activeNote = ui.activeNote ?? ui.hoverNote
+    const activeNoteObj = activeNote ? data.notes.find((n) => n.id === activeNote) : null
+    for (const t of data.tags) {
+      if (t.to < base || t.from > end) continue
+      const notes = info.notesByTag.get(t.id) ?? []
+      const color = notes.length ? notes[0].color : null
+      let state: OverlaySpec['tags'][number]['state'] = ''
+      if (ui.linkNote && notes.some((n) => n.id === ui.linkNote)) state = 'linking'
+      else if (ui.hoverTag === t.id || ui.focusTag === t.id) state = 'hover'
+      else if (activeNoteObj && activeNoteObj.tagIds.includes(t.id)) state = ui.activeNote ? 'active' : 'hover'
+      else if (ui.activeNote && ui.rail === 'notes') state = 'dim'
+      tags.push({ id: t.id, from: t.from - base, to: t.to - base, n: info.numbers.get(t.id) ?? 0, color, state })
+    }
   }
   const units: OverlaySpec['units'] = []
-  if (ui.rail === 'structure' && ui.settings.railOpen && data.analysis) {
+  if (showStructure && data.analysis) {
     for (const u of data.analysis.units) {
       if (u.to < base || u.from > end) continue
       const cat = primaryCat(u.tags)
@@ -89,12 +116,13 @@ export function computeOverlay(base: number, len: number): OverlaySpec {
     }
   }
   const edits: OverlaySpec['edits'] = []
-  if (ui.settings.showEdits) {
+  if (showEdits) {
     for (const e of data.edits) {
       if (e.to < base || e.from > end) continue
       edits.push({ from: e.from - base, to: e.to - base })
     }
   }
+  if (!tags.length && !units.length && !edits.length) return EMPTY_OVERLAY
   return { tags, units, edits }
 }
 
@@ -117,6 +145,7 @@ export function createEditor(opts: EditorOpts): EditorHandle {
     EditorView.lineWrapping,
     hideComp.of(hideMarks.of(useUI.getState().settings.livePreview)),
     diagramThemeComp.of(diagramTheme.of(useUI.getState().settings.theme)),
+    fileHandleComp.of(fileHandle.of(useDoc.getState().meta?.handle ?? null)),
     livePreview(),
     overlayField,
     EditorView.contentAttributes.of({ spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', lang: 'zh-CN' }),
@@ -192,18 +221,34 @@ export function createEditor(opts: EditorOpts): EditorHandle {
   }
 
   let overlayQueued = false
+  let lastOverlay: OverlaySpec = EMPTY_OVERLAY
+  let lastOverlayDoc: EditorState['doc'] | null = view.state.doc
   const scheduleOverlay = () => {
     if (overlayQueued) return
     overlayQueued = true
     requestAnimationFrame(() => {
       overlayQueued = false
       if (destroyed) return
-      view.dispatch({ effects: setOverlay.of(computeOverlay(base, view.state.doc.length)) })
+      const next = computeOverlay(base, view.state.doc.length)
+      const bothEmpty =
+        lastOverlay.tags.length === 0 &&
+        lastOverlay.units.length === 0 &&
+        lastOverlay.edits.length === 0 &&
+        next.tags.length === 0 &&
+        next.units.length === 0 &&
+        next.edits.length === 0
+      if (bothEmpty || (lastOverlayDoc === view.state.doc && sameOverlay(lastOverlay, next))) return
+      lastOverlay = next
+      lastOverlayDoc = view.state.doc
+      view.dispatch({ effects: setOverlay.of(next) })
     })
   }
 
   const unsubDoc = useDoc.subscribe((s, prev) => {
     if (destroyed) return
+    if (s.meta?.handle !== prev.meta?.handle) {
+      view.dispatch({ effects: fileHandleComp.reconfigure(fileHandle.of(s.meta?.handle ?? null)) })
+    }
     const ev = s.event
     if (ev && ev !== prev.event && ev.textChanged && ev.origin !== id) {
       if (kind === 'card' && ev.touched && ev.origin !== 'history') {

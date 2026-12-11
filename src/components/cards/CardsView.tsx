@@ -1,5 +1,5 @@
 import { ALT, SHIFT } from '../../core/platform'
-import { useEffect, useLayoutEffect, useReducer, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useReducer, useRef } from 'react'
 import { useDoc } from '../../store/docStore'
 import { useUI } from '../../store/uiStore'
 import { cardDepth, structureKey, type Section } from '../../core/sections'
@@ -29,7 +29,7 @@ import {
 const INDENT = 22
 
 export function CardsView() {
-  const [, force] = useReducer((x: number) => x + 1, 0)
+  const [structVer, bumpStruct] = useReducer((x: number) => x + 1, 0)
   const keyRef = useRef(structureKey(useDoc.getState().tree))
   const pending = useRef(false)
   const root = useRef<HTMLDivElement>(null)
@@ -50,14 +50,14 @@ export function CardsView() {
       pending.current = false
       // 结构变化前记录位置，渲染后做 FLIP 动画
       snap.current = measure(root.current, 'data-card')
-      force()
+      bumpStruct()
     })
     const off = cardFocus.on((id) => {
       if (!id && pending.current) {
         keyRef.current = structureKey(useDoc.getState().tree)
         pending.current = false
         snap.current = measure(root.current, 'data-card')
-        force()
+        bumpStruct()
       }
     })
     // 折叠/展开：目标与祖先共享高度动画，避免嵌套边框先跳到终值
@@ -130,7 +130,7 @@ export function CardsView() {
       </div>
       {tree.title && (
         <div className="title-block">
-          <CardEditor sectionId={tree.title.id} />
+          <CardEditor sectionId={tree.title.id} structVer={structVer} />
         </div>
       )}
       {tree.preamble && (
@@ -138,11 +138,11 @@ export function CardsView() {
           <div className="card-meta">
             <span className="level-chip is-muted">{tree.flat.length ? '引言' : '正文'}</span>
           </div>
-          <CardEditor sectionId="__preamble" placeholder="写点什么…" />
+          <CardEditor sectionId="__preamble" placeholder="写点什么…" structVer={structVer} />
         </div>
       )}
       {tree.roots.map((s) => (
-        <Card key={s.id} section={s} depth={0} root={root} />
+        <Card key={s.id} section={s} depth={0} root={root} structVer={structVer} />
       ))}
       {tree.flat.length === 0 && (
         <p className="cards-hint">
@@ -172,10 +172,22 @@ function focusNewHeading(pos: number) {
   })
 }
 
-function Card({ section: s, depth, root }: { section: Section; depth: number; root: React.RefObject<HTMLDivElement | null> }) {
+const Card = memo(
+  function Card({
+    section: s,
+    depth,
+    root,
+    structVer,
+  }: {
+    section: Section
+    depth: number
+    root: React.RefObject<HTMLDivElement | null>
+    structVer: number
+  }) {
   const collapsed = useUI((st) => st.collapsed.includes(s.id))
   const el = useRef<HTMLElement>(null)
   const id = s.id
+  const cur = useDoc.getState().tree.byId.get(id) ?? s
 
   useEffect(() => {
     const card = el.current
@@ -196,7 +208,7 @@ function Card({ section: s, depth, root }: { section: Section; depth: number; ro
   }, [collapsed, id])
 
   const doc = () => useDoc.getState()
-  const preview = collapsed ? collapsedPreview(s) : null
+  const preview = collapsed ? collapsedPreview(cur) : null
   const toggle = () => useUI.getState().toggleCollapsed(id)
 
   const moveKeepingFocus = (dir: 'up' | 'down' | 'left' | 'right') => {
@@ -234,14 +246,14 @@ function Card({ section: s, depth, root }: { section: Section; depth: number; ro
   }
 
   const del = () => {
-    const name = s.heading?.text || '无标题'
+    const name = doc().tree.byId.get(id)?.heading?.text || '无标题'
     animateOut(el.current, () => {
       doc().deleteSection(id)
       useUI.getState().toast(`已删除「${name}」`, { action: { label: '撤销', run: () => doc().undo() } })
     })
   }
 
-  const childCount = countDescendants(s)
+  const childCount = countDescendants(cur)
 
   return (
     <section
@@ -275,11 +287,11 @@ function Card({ section: s, depth, root }: { section: Section; depth: number; ro
           className="level-chip"
           align="left"
           title="更改标题层级（连同子卡片）"
-          trigger={<>H{s.level}</>}
+          trigger={<>H{cur.level}</>}
           items={() =>
             [1, 2, 3, 4, 5, 6].map((lv) => ({
               label: '#'.repeat(lv) + '  ' + lv + ' 级标题',
-              checked: lv === s.level,
+              checked: lv === cur.level,
               onSelect: () => doc().renameHeadingLevel(id, lv),
             }))
           }
@@ -334,16 +346,16 @@ function Card({ section: s, depth, root }: { section: Section; depth: number; ro
       </div>
       {collapsed ? (
         <button className="card-collapsed" onClick={toggle}>
-          <span className={'card-collapsed-title h' + s.level}>{s.heading?.text || '（无标题）'}</span>
+          <span className={'card-collapsed-title h' + cur.level}>{cur.heading?.text || '（无标题）'}</span>
           {preview && <span className="card-collapsed-preview">{preview}</span>}
         </button>
       ) : (
         <>
-          <CardEditor sectionId={id} />
-          {s.children.length > 0 && (
+          <CardEditor sectionId={id} structVer={structVer} />
+          {cur.children.length > 0 && (
             <div className="card-children">
-              {s.children.map((c) => (
-                <Card key={c.id} section={c} depth={depth + 1} root={root} />
+              {cur.children.map((c) => (
+                <Card key={c.id} section={c} depth={depth + 1} root={root} structVer={structVer} />
               ))}
             </div>
           )}
@@ -361,7 +373,9 @@ function Card({ section: s, depth, root }: { section: Section; depth: number; ro
       </button>
     </section>
   )
-}
+},
+  (a, b) => a.structVer === b.structVer && a.section.id === b.section.id && a.depth === b.depth,
+)
 
 function countDescendants(s: Section): number {
   let n = s.children.length

@@ -85,3 +85,21 @@ export function curve(x1: number, y1: number, x2: number, y2: number) {
   const dx = Math.max(24, (x2 - x1) * 0.55)
   return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`
 }
+
+export function sameDots(a: Map<string, Dot>, b: Map<string, Dot>) {
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) {
+    const o = b.get(k)
+    if (!o || o.x !== v.x || o.y !== v.y || o.bx !== v.bx) return false
+  }
+  return true
+}
+
+export function samePlaced(a: Map<string, Placed>, b: Map<string, Placed>) {
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) {
+    const o = b.get(k)
+    if (!o || o.top !== v.top || o.height !== v.height) return false
+  }
+  return true
+}

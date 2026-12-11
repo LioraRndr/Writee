@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef } from 'react'
 import { createEditor, type EditorHandle } from '../../editor/setup'
 import { useDoc } from '../../store/docStore'
 import { useUI } from '../../store/uiStore'
@@ -11,7 +11,15 @@ function findSection(id: string): Section | null {
   return tree.byId.get(id) ?? null
 }
 
-export function CardEditor({ sectionId, placeholder }: { sectionId: string; placeholder?: string }) {
+export const CardEditor = memo(function CardEditor({
+  sectionId,
+  placeholder,
+}: {
+  sectionId: string
+  placeholder?: string
+  /** 仅在文档结构变化时递增，用于触发范围校准而不被无关折叠重渲染 */
+  structVer?: number
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const handle = useRef<EditorHandle | null>(null)
   const viewId = 'card:' + sectionId
@@ -66,4 +74,4 @@ export function CardEditor({ sectionId, placeholder }: { sectionId: string; plac
   })
 
   return <div className="card-editor" ref={ref} />
-}
+})

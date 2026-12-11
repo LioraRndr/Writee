@@ -16,14 +16,6 @@ import {
 import { renderPdfMarkdown, type PdfHeading } from '../../core/pdfRender'
 import { IconClose, IconDownload, IconMinus, IconPlus } from '../icons'
 
-declare global {
-  interface Window {
-    writeeDesktop?: {
-      savePdf(suggestedName: string): Promise<{ saved: boolean; path?: string }>
-    }
-  }
-}
-
 function Field({ label, children, value }: { label: string; children: ReactNode; value?: string }) {
   return (
     <label className="pdf-field">

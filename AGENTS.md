@@ -128,12 +128,18 @@ npm run e2e:desktop  # 先构建；退出占用 5183 的 Writee
 
 ## 7. 当前状态（2026-12-11）
 
+- **性能优化与体积精简**：
+  - **安装包与构建体积**：将所有仅 Vite 构建期使用的前端包从 `dependencies` 移至 `devDependencies`（仅保留主进程运行时依赖 `electron-updater`）；在 `vite.config.ts` 中新增 `woff2Only` 插件剔除思源宋体与 KaTeX 冗余 `.woff`/`.ttf` 回退（334 个文件），启用 `resolve.dedupe: ['katex']` 消除 Mermaid 嵌套重复 KaTeX，并按 Rolldown `codeSplitting` 拆分 `vendor-react`/`vendor-codemirror`/`vendor-katex`/`vendor-markdown`；`electron-builder.yml` 启用 `compression: maximum`、`electronLanguages: [zh-CN, zh-TW, en-US, en-GB]` 并排除 `dist` 重复图标与 `*.map`/`*.d.ts`。实测：`app.asar` 从 311.96 MB 降至 19.06 MB（-93.9%），Windows 安装目录从 668.79 MB 降至 329.32 MB（-50.8%），NSIS `.exe` 安装包从 259.85 MB 降至 120.95 MB（-53.5%），`dist/` 从 30.33 MB 降至 17.72 MB（-41.6%），首屏主包 `index-*.js` 从 1,379.4 KB 降至 233.0 KB（-83.1%）。
+  - **运行时性能**：`src/editor/livePreview.ts` 改为按 `state.doc` + `syntaxTree` 单次遍历缓存（消除光标移动与选区变化时的 5 次全量 AST 遍历与 2 次 `doc.toString()`），块级装饰在选区未触碰状态变化时直接复用且内联过滤限定到可见区；`src/editor/setup.ts` 跳过空覆盖层与无变化覆盖层事务；`src/App.tsx` 对全部弹窗 `React.lazy` 按需加载；`src/editor/MathWidget.ts` 与 `src/core/mermaid.ts` 增加有界渲染缓存；`src/core/sections.ts` 为 `parseHeadings` 增加前导字符快路径；`src/core/derive.ts` 缓存 `countWords`；`CardsView` 对 `Card` 使用 `memo` 避免折叠单卡重同步其余卡片；`NotesRail`/`StructureRail` 增加布局浅比较跳过无变化重渲染。
+- **Windows 无原生顶栏与自动更新**：
+  - Windows 桌面版改为 `titleBarStyle: 'hidden'` + `titleBarOverlay`（高度 52px 融入 `.topbar`，支持顶栏拖拽、Windows 11 Snap Layout 与五套主题同步图标色）并移除原生菜单栏（`Menu.setApplicationMenu(null)`，macOS 保留应用菜单）。
+  - 接入 `electron-updater`（`desktop/updater.cjs`）及 GitHub Releases 发布清单（`electron-builder.yml` 增加 `publish` 与 macOS `zip` 目标，`.github/workflows/desktop-release.yml` 上传 `latest.yml`/`latest-mac.yml` 与 `.blockmap`/`.zip`）。Windows 打包版支持自动检查推送、应用内下载进度与保存后一键重启安装；macOS 未签名前自动降级为应用内检测推送 + 直下对应架构 `.dmg` 并一键打开挂载。顶栏胶囊、Toast 通知、`UpdateDialog` 与设置弹窗「版本与更新」已完成。
 - **标签页会话与定位**：关闭应用/页面时清空全部标签页并移除旧版 `writee.tabs` 缓存，重新打开进入全新首页（不再恢复上次标签页）。多标签页切换改为基于 `editor/scrollAnchor.ts` 的内容锚点捕获与恢复（编辑模式按字符/块锚点迭代收敛并保留光标选区，卡片模式按卡片/编辑器锚点对齐，带异步排版抗漂移保护期与快速连切防归零保护）。
 - **PDF 导出**：四套预设、纸张方向、字体字号、行距页边距、段间距、强调色、标题、三级目录、页眉页码及缩放预览已完成；设置存 `writee.pdf`。浏览器真实 PDF 和页码已验收，桌面直接保存代码及 E2E 已写好。
 - **最近能力**：Mermaid/SVG、相对路径本地图片与缩放、独立 Electron 桌面壳、macOS 默认 Markdown 打开与窗口复用均已完成。更早的编辑器、卡片、注释、AI、表格、多标签页等需求也已实现；过程见 DEVLOG。
-- **最新验证**：类型检查、`core.test.ts` 20 项单元测试、生产构建与本机 Chrome 全部 10 组 E2E（含长文/图表/表格/卡片模式切换定位、快速连切与关闭全新启动）均通过；`e2e/desktop.mjs` 已补充关闭重开无旧标签页断言，本机因 5183 被运行中的 Writee 占用暂未复跑桌面 E2E。
+- **最新验证**：类型检查、`core.test.ts`（22 项）与 `updater.test.ts`（3 项）单元测试、生产构建、本机 Chrome 全部 10 组 E2E，以及 Windows 打包产物 `release/win-unpacked/Writee.exe` 的 `e2e:desktop` 全链路均通过。
 - **已发布**：[Writee v0.2.0](https://github.com/LioraRndr/Writee/releases/tag/v0.2.0)，包含 macOS arm64/x64 DMG 和 Windows x64 EXE；安装包未签名/公证。发布 CI 会先跑桌面 E2E，再上传 Release。
-- 最新 `dist/` 已构建；本次未部署线上网页。
+- 最新 `dist/` 与 Windows 安装包已构建验证；本次未部署线上网页。
 
 ### 已知限制
 
@@ -141,11 +147,10 @@ npm run e2e:desktop  # 先构建；退出占用 5183 的 Writee
 - 纯网页 FSA 入口仍不读取相对路径本地图片；本机启动器和桌面版可以。
 - 卡片模式未虚拟化，超长文档可能较慢；存档只在当前浏览器/桌面来源，无备份迁移功能。
 - 后台标签页不轮询磁盘。表格不支持“选中后直接打字”进入编辑。
-- 主包约 1.40MB，仍有 Vite 分包提示。
 
 ### 后续候选
 
-存档导入导出、注释列表视图、AI 差异改稿、FSA 相对图片、卡片虚拟化、长文分析分块、主包拆分、后台标签页低频轮询/分组。
+存档导入导出、注释列表视图、AI 差异改稿、FSA 相对图片、卡片虚拟化、长文分析分块、后台标签页低频轮询/分组。
 
 ## 8. 常见坑
 

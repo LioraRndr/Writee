@@ -7,6 +7,7 @@ import { splitSentences } from './sentences'
 import { buildNotesPrompt, EDIT_REMINDER } from './notesPrompt'
 import { importAnalysis } from '../analysis/format'
 import { diagramLanguage, isStandaloneSvgSource } from './svg'
+import { countWords } from './derive'
 import type { DocData } from './types'
 
 const doc = (text: string): DocData => ({ text, tags: [], notes: [], edits: [], analysis: null, anchors: [] })
@@ -41,6 +42,34 @@ describe('sections', () => {
     const m = mapperFromChanges(cs)
     const anchors = first.anchors.map((a) => ({ id: a.id, pos: m(a.pos, 1) }))
     expect(buildSections(next, anchors).tree.flat[1].id).toBe(idB)
+  })
+
+  it('快路径解析边界：空文档、0-3 空格缩进、4 空格代码块、波浪线围栏与闭合 #', () => {
+    expect(parseHeadings('')).toEqual([])
+    const text = [
+      '   ## 三空格标题 ##',
+      '    ## 四空格不是标题',
+      '~~~md',
+      '# 围栏内不是标题',
+      '```',
+      '~~~',
+      '  ### 正常标题',
+      '```',
+      '# 未闭合围栏内不是标题',
+    ].join('\n')
+    expect(parseHeadings(text).map((h) => [h.level, h.text])).toEqual([
+      [2, '三空格标题'],
+      [3, '正常标题'],
+    ])
+  })
+
+  it('字数统计缓存返回一致结果并响应文本变化', () => {
+    expect(countWords('')).toBe(0)
+    const sample = '中文测试 hello world\n```\nignored code\n```\n继续写作'
+    const first = countWords(sample)
+    expect(first).toBe(10)
+    expect(countWords(sample)).toBe(first)
+    expect(countWords(sample + ' 新增')).toBe(12)
   })
 })
 

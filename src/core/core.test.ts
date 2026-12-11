@@ -230,3 +230,13 @@ describe('PDF export options', () => {
     expect(pdfFileName('.md')).toBe('未命名文档.pdf')
   })
 })
+
+describe('scrollAnchor', () => {
+  it('将目标滚动量钳位在合法边界内并识别边界截断', async () => {
+    const { clampScrollTarget } = await import('../editor/scrollAnchor')
+    expect(clampScrollTarget(100, 250, 2000, 800)).toEqual({ next: 350, applied: true, atBound: false, max: 1200 })
+    expect(clampScrollTarget(1200, 120, 2000, 800)).toEqual({ next: 1200, applied: false, atBound: true, max: 1200 })
+    expect(clampScrollTarget(0, -40, 2000, 800)).toEqual({ next: 0, applied: false, atBound: true, max: 1200 })
+    expect(clampScrollTarget(400, 0.2, 2000, 800)).toEqual({ next: 400.2, applied: false, atBound: false, max: 1200 })
+  })
+})

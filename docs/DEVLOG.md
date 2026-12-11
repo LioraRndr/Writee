@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-11 · 关闭清空标签页与多标签页精准位置恢复
+
+- **关闭即清空标签页**：移除 `src/store/session.ts` 中对 `localStorage` 键 `writee.tabs` 的读写持久化；启动时主动清理旧版本可能残留的 `writee.tabs`，`useTabs` 始终以空列表 `{ tabs: [], active: null }` 初始化；窗口卸载时（`beforeunload` / `pagehide`）先触发当前文档存档与写回，再清空全部标签页与后台快照，确保重新打开时完全是全新空状态。
+- **多标签页切换跳位根因与修复**：
+  - 根因：原有实现仅在 `park()` 异步等待之后保存裸像素 `scrollTop`，切回重挂载 `<Workspace>` 后隔 2 个 RAF 写入一次 `scrollTop`。对于含中文自动换行长段落、表格、公式、图片或 Mermaid 图表的文档，新建 `EditorView` 对视口外内容采用估算行高，直接赋值 `scrollTop` 会跳到完全不同的段落或被截断；后续语法树延迟解析、图片 `onload`、Mermaid 异步渲染也会再次推走视口内容；且快速连切时会在恢复完成前把 `scrollTop = 0` 覆写回快照。
+  - 修复：新增 `src/editor/scrollAnchor.ts`，在 `park()` 任意 `await` 前同步捕获内容锚点（编辑模式记录视口顶部字符/块锚点、像素偏移与光标选区；卡片模式优先记录卡片编辑器内部行，其次最内层覆盖视口顶部的卡片元素），并扣除 `.mode-fade` 动画的 `translateY`。`MainEditor` 改为 `useLayoutEffect` 挂载并接收初始选区（不抢焦点、不滚动）。切回时在 `Workspace` 的 `useLayoutEffect` 中先同步定位再迭代收敛，并在短暂保护期内监听 `ResizeObserver` 与 `registry.onLayout` 补偿异步高度变化；用户任何滚轮/点击/导航键/外部滚动/编辑操作均立即交还控制权；若未完成恢复即再次切走则沿用原书签不归零。
+- **验证**：`npm run typecheck`、`core.test.ts` 20 项单元测试（新增 `scrollAnchor` 边界单测）、`npm run build` 与本机 Chrome 全部 10 组 E2E 全部通过。`e2e/tabs.mjs` 新增含中文长段落、表格、公式与 Mermaid 的长文编辑模式中段/文末切换、25ms 快速连切、切回后主动滚轮不被拉回、卡片模式定位及关闭重开清空标签页断言。`e2e/desktop.mjs` 补充了关闭应用后同 profile 重启呈全新首页断言（并修复 Windows `fileURLToPath` 路径解析）；因本机 5183 端口被运行中的 Writee 占用，未擅自关闭用户应用，桌面 E2E 需退出占用后复跑。
+
+---
+
 ## 2026-11-01 · Writee v0.2.0 打包发布
 
 - 版本从 `0.1.0` 升至 `0.2.0`，本地生成 macOS arm64/x64 DMG 与 Windows x64 EXE；旧 `0.1.0` 产物保留。两个 DMG 均通过 `hdiutil verify`，三个包内的 `app.asar` 均确认包含 PDF preload、生产页面与正确版本。

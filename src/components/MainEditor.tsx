@@ -1,20 +1,23 @@
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { createEditor, type EditorHandle } from '../editor/setup'
 import { useDoc } from '../store/docStore'
 import { useUI } from '../store/uiStore'
+import { pendingSelectionFor } from '../store/session'
 import { scrollViewTo } from './reveal'
 
 export function MainEditor() {
   const ref = useRef<HTMLDivElement>(null)
   const handle = useRef<EditorHandle | null>(null)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const id = useDoc.getState().meta?.id ?? ''
     const h = createEditor({
       id: 'main',
       kind: 'main',
       parent: ref.current!,
       range: () => [0, useDoc.getState().data.text.length],
       placeholder: '开始写作…',
+      initialSelection: pendingSelectionFor(id),
     })
     handle.current = h
 

@@ -40,6 +40,7 @@ export interface EditorOpts {
   range: () => [number, number]
   sectionId?: string
   placeholder?: string
+  initialSelection?: { anchor: number; head: number } | null
   onFocusChange?: (focused: boolean) => void
 }
 
@@ -161,9 +162,16 @@ export function createEditor(opts: EditorOpts): EditorHandle {
   if (kind === 'main') extensions.push(search({ top: true }), keymap.of(searchKeymap), highlightSelectionMatches())
   if (opts.placeholder) extensions.push(placeholderExt(opts.placeholder))
 
+  const initialSel = opts.initialSelection
+    ? {
+        anchor: Math.max(0, Math.min(initial.length, opts.initialSelection.anchor)),
+        head: Math.max(0, Math.min(initial.length, opts.initialSelection.head)),
+      }
+    : undefined
+
   const view = new EditorView({
     parent: opts.parent,
-    state: EditorState.create({ doc: initial, extensions }),
+    state: EditorState.create({ doc: initial, selection: initialSel, extensions }),
   })
 
   const syncText = (fromHistory: boolean) => {

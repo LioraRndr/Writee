@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { useDoc } from '../store/docStore'
 import { useUI } from '../store/uiStore'
-import { clearPendingScroll, openDocumentLink, pendingScrollFor, useTabs } from '../store/session'
+import { clearPendingBookmark, openDocumentLink, pendingBookmarkFor, useTabs } from '../store/session'
 import { useSel } from '../editor/setup'
 import { posBox, registry } from '../editor/registry'
+import { restoreViewBookmark } from '../editor/scrollAnchor'
 import { tagInfo } from '../core/derive'
 import { splitSentences } from '../core/sentences'
 import { uid } from '../core/uid'
@@ -359,21 +360,21 @@ export function Workspace() {
   }, [overlay, settings.outlineOpen, settings.railOpen])
 
   useLayoutEffect(() => {
-    registry.setPage(page.current, scroller.current)
-    // 切回后台标签页：等编辑器测量完再恢复滚动位置
+    const pageEl = page.current
+    const scrollerEl = scroller.current
+    registry.setPage(pageEl, scrollerEl)
+    // 切回后台标签页：按离开时的内容锚点恢复视图位置，并在短保护期内抵御异步排版造成的漂移
     const id = useDoc.getState().meta?.id ?? ''
-    const top = pendingScrollFor(id)
-    let raf = 0
-    if (top !== null) {
-      raf = requestAnimationFrame(() => {
-        raf = requestAnimationFrame(() => {
-          if (scroller.current) scroller.current.scrollTop = top
-          clearPendingScroll(id)
-        })
-      })
-    }
+    const bookmark = pendingBookmarkFor(id)
+    const stopRestore =
+      bookmark && pageEl && scrollerEl
+        ? restoreViewBookmark(scrollerEl, pageEl, bookmark, {
+            onUserCancel: () => clearPendingBookmark(id),
+            onComplete: () => clearPendingBookmark(id),
+          })
+        : null
     return () => {
-      cancelAnimationFrame(raf)
+      stopRestore?.()
       registry.setPage(null, null)
     }
   }, [])

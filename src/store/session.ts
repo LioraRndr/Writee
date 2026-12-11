@@ -19,7 +19,8 @@ import {
   writeHandle,
 } from '../core/fileAccess'
 import { uid } from '../core/uid'
-import { registry } from '../editor/registry'
+import { useSel } from '../editor/setup'
+import { captureViewBookmark, type ViewBookmark } from '../editor/scrollAnchor'
 import { SAMPLE_DOC, SAMPLE_NAME } from '../sample'
 
 interface Conflict {
@@ -71,47 +72,36 @@ interface Parked {
   sess: Sess
   conflict: Conflict | null
   ui: { mode: 'editor' | 'cards'; collapsed: string[] }
-  scrollTop: number
+  view: ViewBookmark
 }
 
 const TABS_KEY = 'writee.tabs'
 
-function loadTabs(): TabsState {
+function clearPersistedTabs() {
   try {
-    const raw = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null')
-    if (Array.isArray(raw?.tabs)) {
-      const tabs = raw.tabs
-        .filter((t: unknown): t is TabInfo => typeof (t as TabInfo)?.id === 'string')
-        .map((t: TabInfo) => ({ id: t.id, name: String(t.name ?? '') }))
-      // 重新打开应用时只恢复标签页列表，点选时再载入（文件权限需要用户手势）
-      return { tabs, active: null }
-    }
+    localStorage.removeItem(TABS_KEY)
   } catch {
     /* ignore */
   }
-  return { tabs: [], active: null }
 }
 
-export const useTabs = create<TabsState>()(() => loadTabs())
+// 每次打开应用都是全新空标签页，不恢复上次会话；同时清理旧版本可能残留的键
+clearPersistedTabs()
 
-useTabs.subscribe((s, p) => {
-  if (s.tabs === p.tabs) return
-  try {
-    localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: s.tabs.map((t) => ({ id: t.id, name: t.name })) }))
-  } catch {
-    /* ignore */
-  }
-})
+export const useTabs = create<TabsState>()(() => ({ tabs: [], active: null }))
 
 const parked = new Map<string, Parked>()
 
-/** 切换标签页后由 Workspace 恢复的滚动位置（按文档 id，开发模式下组件会挂载两次，读取后不立即清除） */
-let pendingScroll: { id: string; top: number } | null = null
-export function pendingScrollFor(id: string) {
-  return pendingScroll?.id === id ? pendingScroll.top : null
+/** 切换标签页后由 Workspace 恢复的视图书签（按文档 id；开发模式下组件会挂载两次，恢复完成或用户接管后才清除） */
+let pendingView: { id: string; bookmark: ViewBookmark } | null = null
+export function pendingBookmarkFor(id: string) {
+  return pendingView?.id === id ? pendingView.bookmark : null
 }
-export function clearPendingScroll(id: string) {
-  if (pendingScroll?.id === id) pendingScroll = null
+export function pendingSelectionFor(id: string) {
+  return pendingView?.id === id ? pendingView.bookmark.selection ?? null : null
+}
+export function clearPendingBookmark(id: string) {
+  if (pendingView?.id === id) pendingView = null
 }
 
 /** 打开、切换、关闭依次执行，避免快速点击时两份文档交错载入 */
@@ -147,10 +137,13 @@ function setTabStatus(id: string, status: FileStatus | undefined) {
   useTabs.setState({ tabs: tabs.map((t) => (t.id === id ? { ...t, status } : t)) })
 }
 
-/** 把当前文档停放到后台：先写回文件与存档，再保留内存快照 */
+/** 把当前文档停放到后台：先同步记录视图位置，再写回文件与存档并保留内存快照 */
 async function park() {
   const doc = useDoc.getState()
   if (!doc.meta || !sess) return
+  // 在任何异步等待前同步捕获当前锚点；若上次切回尚未完成恢复且用户未操作，直接保留原书签避免归零
+  const view =
+    pendingView?.id === doc.meta.id ? pendingView.bookmark : captureViewBookmark(useUI.getState().mode)
   clearTimeout(writeTimer)
   if (doc.meta.handle && doc.fileStatus !== 'conflict' && doc.data.text !== sess.diskText) await writeNow()
   await persistNow()
@@ -170,8 +163,9 @@ async function park() {
     sess,
     conflict: useSession.getState().conflict,
     ui: { mode: ui.mode, collapsed: ui.collapsed },
-    scrollTop: registry.scroller()?.scrollTop ?? 0,
+    view,
   })
+  clearPendingBookmark(cur.meta.id)
   setTabStatus(cur.meta.id, cur.fileStatus)
 }
 
@@ -180,9 +174,10 @@ function unpark(p: Parked) {
   parked.delete(id)
   clearTimeout(writeTimer)
   sess = p.sess
-  pendingScroll = { id, top: p.scrollTop }
+  pendingView = { id, bookmark: p.view }
   useSession.setState({ conflict: p.conflict })
   restoreUI(p.ui)
+  useSel.setState({ sel: null, cursor: p.view.cursor ?? null })
   quiet = true
   try {
     useDoc.getState().restore(p.doc)
@@ -244,10 +239,12 @@ async function closeTabImpl(id: string) {
   const rest = tabs.filter((t) => t.id !== id)
   if (useDoc.getState().meta?.id === id) {
     clearTimeout(writeTimer)
+    clearPendingBookmark(id)
     const doc = useDoc.getState()
     if (sess && doc.meta?.handle && doc.fileStatus !== 'conflict' && doc.data.text !== sess.diskText) await writeNow()
     await persistNow()
     sess = null
+    useSel.setState({ sel: null, cursor: null })
     useSession.setState({ conflict: null })
     useDoc.getState().close()
     useTabs.setState({ tabs: rest, active: null })
@@ -352,6 +349,7 @@ export async function refreshRecent() {
 }
 
 function restoreUI(ui: DocArchive['ui'] | undefined) {
+  useSel.setState({ sel: null, cursor: null })
   useUI.setState({
     mode: ui?.mode ?? 'editor',
     collapsed: ui?.collapsed ?? [],
@@ -805,7 +803,15 @@ export function startSession() {
     void drainLaunches()
   })
   window.addEventListener('beforeunload', () => {
+    clearPersistedTabs()
     void persistNow()
+    void writeNow()
+  })
+  window.addEventListener('pagehide', () => {
+    clearPersistedTabs()
+    parked.clear()
+    pendingView = null
+    useTabs.setState({ tabs: [], active: null })
   })
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {

@@ -82,8 +82,8 @@ CodeMirror 输入 → useDoc.applyChanges / applyTransform / replaceText
 ```
 
 - 全文与全文字符偏移是唯一事实来源；注释、结构、修改位置都由此派生。
-- 多标签页只把当前文档装入 `useDoc`。`session.park()` 保存正文、撤销历史、文件状态、磁盘基线、模式、折叠和滚动位置；`unpark()` 原样恢复并立即检查磁盘。
-- 标签页列表存在 `writee.tabs`；刷新只恢复列表，点选时再载入。后台页不轮询磁盘。
+- 多标签页只把当前文档装入 `useDoc`。`session.park()` 在任意异步等待前同步捕获视图锚点（编辑模式字符/块锚点与选区，或卡片模式卡片/编辑器锚点），再保存正文、撤销历史、文件状态、磁盘基线、模式与折叠；`unpark()` 恢复并在 `Workspace` 中通过 `editor/scrollAnchor.ts` 迭代收敛与短暂保护期抵御异步排版漂移，同时立即检查磁盘。
+- 标签页仅存在于当前会话内存中，不持久化到 `localStorage`（并清理旧版残留的 `writee.tabs`）；关闭窗口/页面时全部清空，重新打开为全新首页。后台页不轮询磁盘。
 
 ## 5. 关键约定与不变量
 
@@ -94,12 +94,12 @@ CodeMirror 输入 → useDoc.applyChanges / applyTransform / replaceText
 5. **聚焦重排**：卡片内输入新标题后，等失焦再拆卡，避免光标被打断。
 6. **浮层定位**：统一 page 坐标，优先 DOM 徽标；虚拟化缺 DOM 时用 `registry.posBox`，重排走 `registry.requestLayout()`。未定位卡片用 `usePlacementClass` 隐藏，聚焦必须等定位后。
 7. **AI 请求**：只有 `api.anthropic.com` 才添加官方自适应思考、effort、fallbacks、beta 与缓存参数；第三方只发标准字段和用户额外参数。默认模型 `claude-opus-5-5`。
-8. **存储**：注释、分析、修改痕迹、折叠只存 IndexedDB `writee`；设置存 localStorage：`writee.settings`、`writee.ai`、`writee.copyopts`、`writee.pdf`，标签页列表为 `writee.tabs`。
+8. **存储**：注释、分析、修改痕迹、折叠只存 IndexedDB `writee`；设置存 localStorage：`writee.settings`、`writee.ai`、`writee.copyopts`、`writee.pdf`；标签页不持久化，关闭即全部清空。
 9. **动效**：统一 `components/motion.ts`，尊重 reduced-motion。CardEditor 必须在 layout effect 挂载后再做 FLIP 测高；折叠由 `cards/fold.ts` 克隆旧内容，标题不模糊、不淡入。折叠 FLIP 逐个读位置，时长 240–460ms、曲线 `FOLD_EASE`。
 10. **表格写回**：`core/table.ts` 统一模型；局部差异必须加表格起点并交给当前视图构造全文 ChangeSet。控制器挂在 DOM 上，`updateDOM` 原地更新；`rendering` 忽略重建 focusout，失焦提交不抢焦点。部件按键阻止冒泡，避免重复撤销。
 11. **表格布局**：`.cm-content` 必须 `min-width: 0`。表格按内容收缩、最宽到可用宽度，长格换行、短格不折行；不要给列设固定最小宽度。进入编辑时保持原格宽。
 12. **本机系统动作**：open/reveal 复用限权令牌和 localhost POST；相对路径以当前 Markdown 目录解析，禁止 shell 拼接，网页版不伪造真实路径。
-13. **多标签页队列**：打开、切换、关闭统一走 `serial()`，内部递归用 `*Impl`。新文档走 `present(id, install)`；恢复期间 `quiet` 禁止自动写回。Workspace 按 `meta.id` 重挂载，滚动位置应用后清除。
+13. **多标签页队列**：打开、切换、关闭统一走 `serial()`，内部递归用 `*Impl`。新文档走 `present(id, install)`；恢复期间 `quiet` 禁止自动写回。Workspace 按 `meta.id` 重挂载，视图位置由内容锚点恢复并在收敛结束或用户主动交互后清除；未恢复完成前再次切走直接保留原书签。
 14. **排版与字体**：正文禁止 `pwid`，显式 `'pwid' 0`，避免全角标点被本机思源宋体收窄。
 15. **窄屏**：≤900px 时左栏留在文档流中挤压正文，宽度用 `--outline-eff = min(--outline-w, 46vw)`；右栏覆盖且两侧互斥。只在进入窄屏时收起侧栏，切标签页不重复收起。
 16. **块级部件**：公式块、表格根节点只用 padding 不用 margin（CodeMirror 测高不计 margin）。视图插件替换装饰不得跨换行；跨行公式交给 `mathBlockField`。
@@ -126,11 +126,12 @@ npm run e2e:desktop  # 先构建；退出占用 5183 的 Writee
 - 桌面 E2E 使用临时存档，覆盖冷启动、离线图表、无 Node 全局、真实写回、单实例/内标签、原生对话框和 PDF 文件；`WRITEE_DESKTOP_EXECUTABLE` 可测打包应用。
 - 系统文件选择框、真实 API Key、IME、Safari/Firefox 和实际外部程序打开仍需人工验证。云端旧 Chromium 的 OPFS 句柄崩溃会让 `file-sync` / `workspace` 失败，应在本机 Chrome 跑。
 
-## 7. 当前状态（2026-11-01）
+## 7. 当前状态（2026-12-11）
 
+- **标签页会话与定位**：关闭应用/页面时清空全部标签页并移除旧版 `writee.tabs` 缓存，重新打开进入全新首页（不再恢复上次标签页）。多标签页切换改为基于 `editor/scrollAnchor.ts` 的内容锚点捕获与恢复（编辑模式按字符/块锚点迭代收敛并保留光标选区，卡片模式按卡片/编辑器锚点对齐，带异步排版抗漂移保护期与快速连切防归零保护）。
 - **PDF 导出**：四套预设、纸张方向、字体字号、行距页边距、段间距、强调色、标题、三级目录、页眉页码及缩放预览已完成；设置存 `writee.pdf`。浏览器真实 PDF 和页码已验收，桌面直接保存代码及 E2E 已写好。
 - **最近能力**：Mermaid/SVG、相对路径本地图片与缩放、独立 Electron 桌面壳、macOS 默认 Markdown 打开与窗口复用均已完成。更早的编辑器、卡片、注释、AI、表格、多标签页等需求也已实现；过程见 DEVLOG。
-- **最新验证**：类型检查、24 项单元测试、生产构建、本机 Chrome 全部 10 组 E2E，以及 CI macOS 桌面 E2E（含真实 PDF）均通过。
+- **最新验证**：类型检查、`core.test.ts` 20 项单元测试、生产构建与本机 Chrome 全部 10 组 E2E（含长文/图表/表格/卡片模式切换定位、快速连切与关闭全新启动）均通过；`e2e/desktop.mjs` 已补充关闭重开无旧标签页断言，本机因 5183 被运行中的 Writee 占用暂未复跑桌面 E2E。
 - **已发布**：[Writee v0.2.0](https://github.com/LioraRndr/Writee/releases/tag/v0.2.0)，包含 macOS arm64/x64 DMG 和 Windows x64 EXE；安装包未签名/公证。发布 CI 会先跑桌面 E2E，再上传 Release。
 - 最新 `dist/` 已构建；本次未部署线上网页。
 
@@ -139,7 +140,7 @@ npm run e2e:desktop  # 先构建；退出占用 5183 的 Writee
 - 未用真实 API Key 实测；IME、Safari/Firefox、触屏未测试。
 - 纯网页 FSA 入口仍不读取相对路径本地图片；本机启动器和桌面版可以。
 - 卡片模式未虚拟化，超长文档可能较慢；存档只在当前浏览器/桌面来源，无备份迁移功能。
-- 后台标签页不轮询磁盘；刷新后需点选载入。表格不支持“选中后直接打字”进入编辑。
+- 后台标签页不轮询磁盘。表格不支持“选中后直接打字”进入编辑。
 - 主包约 1.40MB，仍有 Vite 分包提示。
 
 ### 后续候选

@@ -248,6 +248,7 @@ describe('PDF export options', () => {
     expect(pdfPaperSize({ paper: 'a5', orientation: 'landscape' })).toEqual({ width: 210, height: 148 })
     expect(pdfPageCss({ ...PDF_DEFAULTS, paper: 'a5', orientation: 'landscape' })).toContain('size: A5 landscape')
     expect(pdfPageCss({ ...PDF_DEFAULTS, paper: 'letter', orientation: 'portrait' })).toContain('size: letter portrait')
+    expect(pdfPageCss({ ...PDF_DEFAULTS })).toContain('background: #fff;')
     expect(pdfPageCss({ ...PDF_DEFAULTS, showPageNumbers: true })).toContain('content: counter(page)')
     expect(pdfPageCss({ ...PDF_DEFAULTS, showHeader: true }, '文档 "一"')).toContain('@top-right')
   })

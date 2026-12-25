@@ -1,4 +1,4 @@
-import { openSample, assert, shot } from './helpers.mjs'
+import { openSample, assert, assertPdfWhiteBackground, shot } from './helpers.mjs'
 
 export const name = 'PDF 导出与排版预览'
 
@@ -41,7 +41,15 @@ export default async function pdfTest({ page }) {
   const pdf = await page.pdf({ printBackground: true, preferCSSPageSize: true })
   assert(pdf.subarray(0, 5).toString() === '%PDF-', 'Chromium 打印生成真实 PDF 文件头')
   assert(pdf.length > 10000, `PDF 包含实际排版内容（${pdf.length} 字节）`)
+  assertPdfWhiteBackground(pdf, '宣纸主题 PDF')
   if (process.env.PDF_OUT) await (await import('node:fs/promises')).writeFile(process.env.PDF_OUT, pdf)
+
+  // 切换到深色主题（暮山）后，导出 PDF 的整页与页边距背景仍必须为纯白
+  await page.evaluate(() => window.__writee.useUI.getState().setSettings({ theme: 'dusk' }))
+  await page.waitForTimeout(200)
+  const darkPdf = await page.pdf({ printBackground: true, preferCSSPageSize: true })
+  assert(darkPdf.subarray(0, 5).toString() === '%PDF-', '深色主题下打印生成真实 PDF 文件头')
+  assertPdfWhiteBackground(darkPdf, '深色主题 PDF')
 
   await page.evaluate(() => {
     window.__pdfPrinted = 0

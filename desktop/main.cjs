@@ -13,6 +13,7 @@ let mainWindow = null
 let launchQueue = null
 let server = null
 let updater = null
+let windowBgColor = '#f5f0e6'
 
 function assertTrustedEvent(event) {
   if (!mainWindow || event.sender !== mainWindow.webContents || !event.senderFrame.url.startsWith(origin + '/')) {
@@ -86,11 +87,17 @@ ipcMain.handle('writee:save-pdf', async (event, suggestedName) => {
   })
   if (result.canceled || !result.filePath) return { saved: false }
   if (!/\.pdf$/i.test(result.filePath)) throw new Error('请使用 .pdf 扩展名')
-  const bytes = await mainWindow.webContents.printToPDF({
-    printBackground: true,
-    preferCSSPageSize: true,
-    displayHeaderFooter: false,
-  })
+  let bytes
+  mainWindow.setBackgroundColor('#ffffff')
+  try {
+    bytes = await mainWindow.webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+      displayHeaderFooter: false,
+    })
+  } finally {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(windowBgColor)
+  }
   await fs.promises.writeFile(result.filePath, bytes)
   return { saved: true, path: result.filePath }
 })
@@ -100,7 +107,8 @@ ipcMain.handle('writee:set-titlebar-theme', (event, theme) => {
   if (!theme || typeof theme !== 'object') return
   const hex = /^#[0-9a-fA-F]{6}$/
   if (typeof theme.backgroundColor === 'string' && hex.test(theme.backgroundColor)) {
-    mainWindow.setBackgroundColor(theme.backgroundColor)
+    windowBgColor = theme.backgroundColor
+    mainWindow.setBackgroundColor(windowBgColor)
   }
   if (isWin && typeof mainWindow.setTitleBarOverlay === 'function') {
     const symbolColor = typeof theme.symbolColor === 'string' && hex.test(theme.symbolColor) ? theme.symbolColor : '#2a2521'
@@ -141,7 +149,7 @@ function createWindow() {
     minHeight: 520,
     show: false,
     title: 'Writee',
-    backgroundColor: '#f5f0e6',
+    backgroundColor: windowBgColor,
     icon: path.join(__dirname, '../public/writee-logo.png'),
     autoHideMenuBar: isWin,
     ...(isWin

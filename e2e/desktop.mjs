@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { _electron as electron } from 'playwright-core'
-import { assert, assertEq } from './helpers.mjs'
+import { assert, assertEq, assertPdfWhiteBackground } from './helpers.mjs'
 
 const require = createRequire(import.meta.url)
 const executablePath = process.env.WRITEE_DESKTOP_EXECUTABLE ?? require('electron')
@@ -96,6 +96,28 @@ export default async function desktopTest() {
     const pdf = await fs.readFile(filePdf)
     assert(pdf.subarray(0, 5).toString() === '%PDF-', '桌面导出生成真实 PDF 文件头')
     assert(pdf.length > 5000, `桌面 PDF 包含实际排版内容（${pdf.length} 字节）`)
+    assertPdfWhiteBackground(pdf, '桌面端宣纸主题 PDF')
+
+    // 切换深色主题后再导出一份 PDF，验证整页与页边距仍为纯白
+    await page.locator('.pdf-export-head .icon-btn').click()
+    await page.getByRole('dialog', { name: '导出 PDF' }).waitFor({ state: 'detached' })
+    await page.locator('.topbar-right [title="外观与偏好"]').click()
+    await page.getByRole('button', { name: /暮山/ }).click()
+    await page.keyboard.press('Escape')
+    await page.locator('.modal').waitFor({ state: 'detached' })
+    await page.getByText('PDF 已导出', { exact: true }).waitFor({ state: 'detached', timeout: 8000 })
+    const filePdfDark = path.join(dir, '桌面 深色导出.pdf')
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: file })
+    }, filePdfDark)
+    await page.locator('.file-btn').click()
+    await page.getByText('导出 PDF…', { exact: true }).click()
+    await page.locator('.pdf-rendering').waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: '导出 PDF', exact: true }).click()
+    await page.getByText('PDF 已导出', { exact: true }).waitFor({ timeout: 20000 })
+    const darkPdf = await fs.readFile(filePdfDark)
+    assert(darkPdf.subarray(0, 5).toString() === '%PDF-', '桌面深色主题导出生成真实 PDF 文件头')
+    assertPdfWhiteBackground(darkPdf, '桌面端暮山主题 PDF')
     assertEq(await app.windows().length, 1, 'PDF 导出不创建额外桌面窗口')
     assertEq(errors, [], '桌面生产页面没有控制台异常')
   } finally {

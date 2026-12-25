@@ -525,11 +525,15 @@
 }
 
 @media print {
+  :root,
   html,
   body {
+    color-scheme: light !important;
     height: auto !important;
     overflow: visible !important;
     background: #fff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   body > #root { display: none !important; }
   body > .pdf-export-backdrop {
@@ -549,6 +553,7 @@
     overflow: visible !important;
     border: 0 !important;
     border-radius: 0 !important;
+    background: #fff !important;
     box-shadow: none !important;
     animation: none !important;
   }
@@ -574,6 +579,7 @@
     min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
+    background: #fff !important;
     zoom: 1 !important;
     box-shadow: none !important;
   }

@@ -105,8 +105,8 @@ CodeMirror 输入 → useDoc.applyChanges / applyTransform / replaceText
 16. **块级部件**：公式块、表格根节点只用 padding 不用 margin（CodeMirror 测高不计 margin）。视图插件替换装饰不得跨换行；跨行公式交给 `mathBlockField`。
 17. **Mermaid / SVG**：跨行图表统一由 `diagramBlockField` 渲染；原始和生成 SVG 都经 `core/svg.ts`，禁止脚本、事件、外部资源与导航。Mermaid 动态加载、全局串行、strict 模式；异步任务需代次/销毁保护并请求测高。无宽高 SVG 按 viewBox 恢复尺寸。
 18. **桌面与启动队列**：Electron 仅用固定 5183 回环来源；服务只提供 dist、限权文件和原生对话框，不含 Vite/通用代理。Host、Origin、自定义头校验不可省略。Finder、第二实例和参数统一进入 `local-launch.cjs` 原子队列。
-19. **PDF**：`pdfRender.ts` 从全文生成安全 HTML，注释和编辑装饰不导出。预览与打印共用 `.pdf-sheet`；`@page` 负责纸张、页边距、页眉页码，不能在固定页脚用 `counter(page)`。图表先传纯文本占位再换安全 SVG，公式扫描跳过占位。
-20. **桌面 PDF**：只经 `desktop/preload.cjs` 暴露 `savePdf`；IPC 校验当前窗口和回环来源后调用 `printToPDF()`。浏览器回退系统“存储为 PDF”。
+19. **PDF**：`pdfRender.ts` 从全文生成安全 HTML，注释和编辑装饰不导出。预览与打印共用 `.pdf-sheet`；`@page` 负责纸张、页边距、纯白页面底色（`background: #fff`）、页眉页码，不能在固定页脚用 `counter(page)`；`@media print` 必须强制 `:root, html, body` 为 `color-scheme: light` 与纯白底色并覆盖 `.pdf-export` 背景。图表先传纯文本占位再换安全 SVG，公式扫描跳过占位。
+20. **桌面 PDF**：只经 `desktop/preload.cjs` 暴露 `savePdf`；IPC 校验当前窗口和回环来源后，先将窗口背景色临时置为 `#ffffff` 再调用 `printToPDF()`，并在 `finally` 恢复当前主题背景色。浏览器回退系统“存储为 PDF”。
 21. **调试钩子**：开发模式 `window.__writee = { useDoc, useUI, registry, session, buildNotesPrompt, importAnalysis, buildManualPrompt }`；改名必须同步 e2e。
 22. **撤销与点击**：表格和公式部件不得破坏全文撤销、注释映射及 CodeMirror 高度表；撤销后落在表格内时恢复单元格选择，而非强制显示源码。
 
@@ -126,8 +126,12 @@ npm run e2e:desktop  # 先构建；退出占用 5183 的 Writee
 - 桌面 E2E 使用临时存档，覆盖冷启动、离线图表、无 Node 全局、真实写回、单实例/内标签、原生对话框和 PDF 文件；`WRITEE_DESKTOP_EXECUTABLE` 可测打包应用。
 - 系统文件选择框、真实 API Key、IME、Safari/Firefox 和实际外部程序打开仍需人工验证。云端旧 Chromium 的 OPFS 句柄崩溃会让 `file-sync` / `workspace` 失败，应在本机 Chrome 跑。
 
-## 7. 当前状态（2026-12-11）
+## 7. 当前状态（2026-12-25）
 
+- **PDF 导出纯白背景修复**：
+  - 根因：`pdfPageCss()` 生成的 `@page` 未声明 `background: #fff`，Chromium/Electron `printToPDF({ printBackground: true })` 绘制整页画布时，浅色主题下会透出 Electron `BrowserWindow` 的主题背景色（宣纸 `#f5f0e6`、素白 `#fafaf8`、青瓷 `#ecf1eb`），深色主题（暮山/墨夜）下因 `html` 保持 `color-scheme: dark` 而绘制 `#121212` 深色页边距；同时 `@media print` 中 `.pdf-export` 遗漏 `background: #fff !important` 导致流中残留 `--bg-elev` 矩形。
+  - 修复：`src/core/pdf.ts` 为 `@page` 增加 `background: #fff;`；`src/styles/pdf.css` 在 `@media print` 中为 `:root, html, body` 增加 `color-scheme: light !important`、纯白底色及 `print-color-adjust: exact`，并补齐 `.pdf-export` 与 `.pdf-sheet` 的 `background: #fff !important`；`desktop/main.cjs` 在 `writee:save-pdf` 调用 `printToPDF()` 前将 `BrowserWindow` 背景色临时切为 `#ffffff`，结束后在 `finally` 恢复当前主题底色。
+  - 验证：`npm run typecheck`、`core.test.ts`（22 项）与 `updater.test.ts`（3 项）通过；`npm run build` 通过；隔离端口 Electron 实测五套主题（宣纸/素白/青瓷/暮山/墨夜）及雅致/现代/紧凑/学术/横向预设导出 PDF，原始流校验与 `pdftoppm` 像素采样确认每页边距与空白区均为 `#FFFFFF`；本机 Chrome `e2e/pdf.mjs`（含宣纸与暮山深色主题流校验）通过；隔离 Electron 桌面窗口已人工验收。因本机已运行 `Writee.exe`（占用 `5183` 端口），未关闭用户应用，完整 `npm run e2e:desktop` 需退出占用的桌面端后复跑；本次已推送至 `main`，未打标签发布安装包、未部署线上。
 - **性能优化与体积精简**：
   - **安装包与构建体积**：将所有仅 Vite 构建期使用的前端包从 `dependencies` 移至 `devDependencies`（仅保留主进程运行时依赖 `electron-updater`）；在 `vite.config.ts` 中新增 `woff2Only` 插件剔除思源宋体与 KaTeX 冗余 `.woff`/`.ttf` 回退（334 个文件），启用 `resolve.dedupe: ['katex']` 消除 Mermaid 嵌套重复 KaTeX，并按 Rolldown `codeSplitting` 拆分 `vendor-react`/`vendor-codemirror`/`vendor-katex`/`vendor-markdown`；`electron-builder.yml` 启用 `compression: maximum`、`electronLanguages: [zh-CN, zh-TW, en-US, en-GB]` 并排除 `dist` 重复图标与 `*.map`/`*.d.ts`。实测：`app.asar` 从 311.96 MB 降至 19.06 MB（-93.9%），Windows 安装目录从 668.79 MB 降至 329.32 MB（-50.8%），NSIS `.exe` 安装包从 259.85 MB 降至 120.95 MB（-53.5%），`dist/` 从 30.33 MB 降至 17.72 MB（-41.6%），首屏主包 `index-*.js` 从 1,379.4 KB 降至 233.0 KB（-83.1%）。
   - **运行时性能**：`src/editor/livePreview.ts` 改为按 `state.doc` + `syntaxTree` 单次遍历缓存（消除光标移动与选区变化时的 5 次全量 AST 遍历与 2 次 `doc.toString()`），块级装饰在选区未触碰状态变化时直接复用且内联过滤限定到可见区；`src/editor/setup.ts` 跳过空覆盖层与无变化覆盖层事务；`src/App.tsx` 对全部弹窗 `React.lazy` 按需加载；`src/editor/MathWidget.ts` 与 `src/core/mermaid.ts` 增加有界渲染缓存；`src/core/sections.ts` 为 `parseHeadings` 增加前导字符快路径；`src/core/derive.ts` 缓存 `countWords`；`CardsView` 对 `Card` 使用 `memo` 避免折叠单卡重同步其余卡片；`NotesRail`/`StructureRail` 增加布局浅比较跳过无变化重渲染。

@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-25 · 修复导出 PDF 页面与页边距背景无法纯白
+
+- **现象与根因**：Electron 桌面版（v0.3.0）及深色主题下导出 PDF 时，页面四周页边距无法保持纯白，而是显示主题底色（宣纸 `#f5f0e6`、素白 `#fafaf8`、青瓷 `#ecf1eb`）或黑色（暮山/墨夜下为 `#121212`）。排查原始 PDF 内容流确认三处原因：① `src/core/pdf.ts` 的 `pdfPageCss()` 未在 `@page` 中声明 `background: #fff`，而 `html, body` 的白色背景仅覆盖页边距以内的内容区，导致物理整页（含页边距）在浅色主题下回退到 Electron `BrowserWindow` 的 `backgroundColor`、在深色主题下回退到 Chromium `color-scheme: dark` 默认画布色 `#121212`；② `@media print` 未将 `:root, html, body` 重置为 `color-scheme: light !important`；③ `@media print` 中 `.pdf-export` 未覆盖屏幕态的 `background: var(--bg-elev)`，导致内容流额外绘制 `--bg-elev` 矩形。
+- **修复**：
+  - `src/core/pdf.ts`：`pdfPageCss()` 在 `@page` 规则中显式增加 `background: #fff;`。
+  - `src/styles/pdf.css`：`@media print` 中为 `:root, html, body` 增加 `color-scheme: light !important;` 与 `print-color-adjust: exact`，并为 `.pdf-export`、`.pdf-sheet` 补齐 `background: #fff !important;`。
+  - `desktop/main.cjs`：记录当前窗口背景色 `windowBgColor`，在 `writee:save-pdf` 调用 `printToPDF()` 期间临时 `setBackgroundColor('#ffffff')`，并在 `finally` 中恢复主题背景色，作为桌面端兜底。
+- **测试与验证**：
+  - `src/core/core.test.ts` 新增 `@page` 包含 `background: #fff;` 断言；`e2e/helpers.mjs` 新增 `assertPdfWhiteBackground` 解析 PDF 压缩流校验每页整页填充色为纯白且不含五套主题底色，接入 `e2e/pdf.mjs`（宣纸 + 暮山）与 `e2e/desktop.mjs`（宣纸 + 暮山）。
+  - 实测通过：`npm run typecheck`、`core.test.ts`（22 项）与 `updater.test.ts`（3 项）通过（Windows 上既有的 `localFiles.test.ts` POSIX `0o600` 权限位断言仍为平台已知差异）；`npm run build` 通过；隔离端口 Electron 实测五套主题（宣纸/素白/青瓷/暮山/墨夜）与四套预设/横向模式，PDF 内容流校验与 `pdftoppm` 渲染图像素采样均确认全部 12 页边距与页面背景为 `#FFFFFF`；本机 Chrome `node e2e/run-all.mjs pdf`（隔离 Vite `5179` 端口）通过；隔离桌面预览窗口已由用户实测确认。因本机 `5183` 端口被用户运行中的 `Writee.exe` 占用，未终止用户进程，完整 `npm run e2e:desktop` 未在 `5183` 上跑；已提交推送至 `main`，未重新打标签发版。
+
+---
+
 ## 2026-12-11（三）· 性能优化与安装包/构建体积大幅精简
 
 - **体积精简（零功能削减）**：

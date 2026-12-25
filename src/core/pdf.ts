@@ -95,7 +95,7 @@ export function pdfPageCss(options: PdfOptions, title = '') {
     ? ` @top-right { content: "${title.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]/g, ' ')}"; ${running} }`
     : ''
   const footer = options.showPageNumbers ? ` @bottom-center { content: counter(page); ${running} }` : ''
-  return `@page { size: ${size} ${options.orientation}; margin: ${top}mm ${options.margin}mm ${bottom}mm;${header}${footer} }`
+  return `@page { size: ${size} ${options.orientation}; margin: ${top}mm ${options.margin}mm ${bottom}mm; background: #fff;${header}${footer} }`
 }
 
 export function pdfFileName(name: string) {
